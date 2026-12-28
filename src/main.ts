@@ -1,4 +1,9 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
+import '@fontsource/barlow/latin-400.css';
+import '@fontsource/barlow/latin-500.css';
+import '@fontsource/barlow/latin-600.css';
+import '@fontsource/barlow/latin-700.css';
+import '@fontsource/barlow-condensed/latin-600.css';
 import './style.css';
 import { AttributionControl, LngLatBounds, Map as MapView, Marker, setWorkerUrl, type GeoJSONSource } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
@@ -10,7 +15,7 @@ import { FriendlyError, PHILIPPINES, findRoute, searchPlaces, type Place } from 
 import { icons, stepIcon } from './icons';
 import { loadDone, storeDone } from './saved';
 import type { Stop } from './ride';
-import { DAYS, PEOPLE, STOPS, clockText, dateText, legShape, legTo, planMinutes, setPlan, timetable } from './plan';
+import { DAYS, PEOPLE, STOPS, clockText, dateText, legShape, legTo, planMinutes, setPlan, timetable, type Row } from './plan';
 import { h } from './dom';
 import { loadPlan, watchPlan, type Plan } from './sync';
 import { setUpAdmin } from './admin';
@@ -25,6 +30,7 @@ const query = $<HTMLInputElement>('query');
 const backButton = $('back');
 const locateButton = $('locate');
 const message = $('message');
+const foldButton = $('fold');
 
 const kept = loadPlan();
 if (kept) setPlan(kept.days, kept.legs, kept.people);
@@ -145,7 +151,10 @@ function drawPlan() {
   map.getSource<GeoJSONSource>('plan')!.setData({ type: 'FeatureCollection', features: lines });
 }
 
+/** Set once the rider pans or zooms, so that folding the panel leaves their view alone. */
+let mapMoved = false;
 function fitDay() {
+  mapMoved = false;
   const bounds = new LngLatBounds();
   for (const s of DAYS[day].stops) for (const p of [s.pos, ...legShape(s.id)]) bounds.extend(p);
   if (day === 0 && approach) for (const p of approach.shape) bounds.extend(p);
@@ -155,10 +164,10 @@ function fitDay() {
 const wide = matchMedia('(min-width: 760px)');
 /** Keeps the part of the map we care about clear of the panel. */
 function clearSpace() {
-  const box = panel.getBoundingClientRect();
+  // Sizes, not positions: the panel may still be sliding.
   return wide.matches
-    ? { top: 60, bottom: 60, right: 60, left: box.right + 50 }
-    : { top: 60, left: 40, right: 40, bottom: Math.min(innerHeight - box.top + 70, innerHeight * 0.7) };
+    ? { top: 60, bottom: 60, right: 60, left: panel.offsetLeft + panel.offsetWidth + 50 }
+    : { top: 60, left: 40, right: 40, bottom: Math.min((isFolded() ? BAR : panel.offsetHeight) + 70, innerHeight * 0.7) };
 }
 
 function fitRoute() {
@@ -179,10 +188,82 @@ function goTo(pos: LngLat, zoom = 15.5) {
   });
 }
 
-new ResizeObserver(() => {
-  const covered = wide.matches || view === 'nav' ? 0 : innerHeight - panel.getBoundingClientRect().top;
-  document.documentElement.style.setProperty('--covered', `${Math.round(covered)}px`);
-}).observe(panel);
+function measureCovered() {
+  const covered = wide.matches || view === 'nav' ? '0px' : isFolded() ? 'var(--bar)' : `${panel.offsetHeight}px`;
+  document.documentElement.style.setProperty('--covered', covered);
+}
+new ResizeObserver(measureCovered).observe(panel);
+wide.addEventListener('change', measureCovered);
+
+// ---------- Folding the panel away ----------
+
+/** Height of the bar left on screen, without the phone's own bottom edge. Same as --bar in the styles. */
+const BAR = 64;
+let folded = false;
+const canFold = () => view === 'home' && !pickingStart;
+const isFolded = () => folded && canFold();
+
+function showFold() {
+  const now = isFolded();
+  const next = nextStop();
+  document.body.classList.toggle('folded', now);
+  foldButton.hidden = !canFold();
+  foldButton.setAttribute('aria-expanded', String(!now));
+  foldButton.setAttribute('aria-label', now ? 'Show the ride plan' : 'Show only the map');
+  foldButton.replaceChildren(h('i', {}), h('span', { class: 'peek' },
+    h('span', {}, h('small', {}, next ? (done.length ? 'Next stop' : 'First stop') : 'Ride plan'), h('strong', {}, next?.name ?? 'All stops are done')),
+    icons.up()));
+  content.inert = $('tabs').inert = now;
+  measureCovered();
+}
+function setFolded(next: boolean) {
+  folded = next;
+  showFold();
+  if (canFold() && !mapMoved) fitDay();
+}
+foldButton.addEventListener('click', () => setFolded(!folded));
+
+/** A finger on the panel. It moves the panel only when the list under it has nothing left to scroll. */
+let pull: { x: number; y: number; active: boolean; at: number; time: number; speed: number } | null = null;
+panel.addEventListener('touchstart', (e) => {
+  const t = e.touches[0];
+  const listScrolls = content.contains(e.target as Node) && content.scrollTop > 0;
+  pull = canFold() && !wide.matches && e.touches.length === 1 && !listScrolls
+    ? { x: t.clientX, y: t.clientY, active: false, at: t.clientY, time: e.timeStamp, speed: 0 } : null;
+}, { passive: true });
+panel.addEventListener('touchmove', (e) => {
+  if (!pull) return;
+  const t = e.touches[0];
+  const [dx, dy] = [t.clientX - pull.x, t.clientY - pull.y];
+  if (!pull.active) {
+    if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+    // Sideways opens the admin panel, and up scrolls the list.
+    if (!e.cancelable || Math.abs(dx) >= Math.abs(dy) || dy > 0 === folded) {
+      pull = null;
+      return;
+    }
+    pull.active = true;
+    panel.classList.add('pulled');
+  }
+  e.preventDefault();
+  pull.speed = (t.clientY - pull.at) / Math.max(1, e.timeStamp - pull.time);
+  pull.at = t.clientY;
+  pull.time = e.timeStamp;
+  const range = panel.offsetHeight - BAR;
+  panel.style.transform = `translateY(${Math.min(range, Math.max(0, (folded ? range : 0) + dy))}px)`;
+}, { passive: false });
+function letGo(e: TouchEvent) {
+  const p = pull;
+  pull = null;
+  if (!p?.active) return;
+  panel.classList.remove('pulled');
+  panel.style.transform = '';
+  const dy = p.at - p.y;
+  const flick = e.timeStamp - p.time < 80 && Math.abs(p.speed) > 0.4 && p.speed > 0 === dy > 0;
+  if (e.type === 'touchend' && canFold() && (flick || Math.abs(dy) > 70)) setFolded(dy > 0);
+}
+panel.addEventListener('touchend', letGo);
+panel.addEventListener('touchcancel', letGo);
 
 map.on('click', (e) => {
   // The map takes taps only while choosing a starting place.
@@ -256,6 +337,7 @@ locateButton.addEventListener('click', () => {
     renderFollow();
     if (lastMatch) moveCamera(lastMatch);
   } else if (fix) {
+    mapMoved = true;
     goTo(fix.pos, 16);
   } else {
     say(locationProblem || 'Looking for your location…');
@@ -320,6 +402,7 @@ function setView(next: View) {
   $('tabs').hidden = next !== 'home' || pickingStart;
   for (const b of $('tabs').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
   drawPlan();
+  showFold();
   $('turn').hidden = next !== 'nav';
   locateButton.replaceChildren(icons.locate());
   content.scrollTop = 0;
@@ -341,6 +424,7 @@ function showHome() {
 }
 
 for (const b of $('tabs').querySelectorAll('button')) {
+  b.prepend(icons[b.dataset.tab as Tab]());
   b.addEventListener('click', () => {
     tab = b.dataset.tab as Tab;
     query.value = '';
@@ -371,26 +455,43 @@ const dayButtons = () => h('div', { class: 'days', role: 'group', 'aria-label': 
 
 const legText = (km: number, seconds: number) => `${Math.round(km)} km, ${formatDuration(Math.round(seconds / 300) * 300)}`;
 
+/** How long the group stays at a stop, as set by the admin. Empty when it does not stop there. */
+const stayText = (stop: Stop) => (stop.stay ? `Stay ${formatDuration(stop.stay * 60)}` : '');
+const shortClock = (minutes: number) => clockText(minutes).replace(/ \(.*/, '');
+function stayChip(r: Row, last: boolean) {
+  return r.stop.stay > 0 && h('small', { class: 'stay' }, icons.clock(), stayText(r.stop) + (last ? '' : `, leave ${shortClock(r.leave)}`));
+}
+const daySummary = (km: number, ride: number, end: number) => h('dl', { class: 'facts' },
+  ...[['Distance', `${Math.round(km)} km`], ['Riding', formatDuration(Math.round(ride / 300) * 300)], ['Ends about', shortClock(end)]]
+    .map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value))));
+/** Gives an element the colour of a day, for its badges and road. */
+function inDayColor<T extends HTMLElement>(element: T, i: number): T {
+  element.style.setProperty('--day', dayColor(i));
+  return element;
+}
+
 function renderRide() {
   const next = nextStop();
+  const { rows } = timetable(DAYS[day]);
   content.replaceChildren(
     dayButtons(),
     next
       ? h('div', { class: 'next' },
-          h('div', {}, h('small', {}, done.length ? 'Next stop' : 'First stop'), h('strong', {}, next.name)),
+          h('div', {}, h('small', {}, `${done.length ? 'Next stop' : 'First stop'}, ${shortClock(timetable(DAYS[dayOf(next)]).rows.find((r) => r.stop === next)!.arrive)}`), h('strong', {}, next.name)),
           h('button', { type: 'button', class: 'primary', onclick: () => goToStop(next) }, 'Go'))
       : h('p', { class: 'note' }, 'All stops are done. Welcome home!'),
-    h('ol', { class: 'stops' }, ...timetable(DAYS[day]).rows.map(({ stop, number, leg, seconds, arrive }) => {
+    inDayColor(h('ol', { class: 'stops' }, ...rows.map((r) => {
+      const { stop, number, leg, seconds, arrive } = r;
       const isDone = done.includes(stop.id);
       const badge = h('b', { class: 'badge' }, isDone ? '✓' : String(number));
-      badge.style.background = dayColor(day);
-      return h('li', {}, h('button', { type: 'button', class: isDone ? 'done' : null, onclick: () => openStop(stop) },
+      return h('li', { class: stop === next ? 'upcoming' : null }, h('button', { type: 'button', class: isDone ? 'done' : null, onclick: () => openStop(stop) },
         badge,
         h('span', {}, h('strong', {}, stop.name), h('small', {}, (leg ? legText(leg.km, seconds) : approach ? `${legText(approach.km, approach.seconds)} from you` : 'From your location') + (planMinutes(stop) ? `, plus ${formatDuration(planMinutes(stop) * 60)} of plans` : '')),
+          stayChip(r, r === rows.at(-1)),
           stop.note && h('small', { class: 'memo' }, stop.note)),
-        h('em', {}, clockText(arrive).replace(/ \(.*/, '')),
+        h('em', {}, shortClock(arrive)),
       ));
-    })),
+    })), day),
     ...(done.length ? [h('button', { type: 'button', class: 'plain', onclick: () => {
       setDone([]);
       showHome();
@@ -400,7 +501,6 @@ function renderRide() {
 
 function renderItinerary() {
   content.replaceChildren(
-    h('p', { class: 'note' }, 'Times are estimates without traffic. No expressways are used.'),
     ...DAYS.map((d, i) => {
       const { rows, km, ride, end } = timetable(d);
       const from = i ? DAYS[i - 1].stops.at(-1)! : null;
@@ -418,13 +518,15 @@ function renderItinerary() {
           list.push(h('li', { class: 'between' }, h('span', {}, `+${formatDuration(p.minutes * 60)}`), h('div', {}, h('strong', {}, p.title), p.text && h('small', {}, p.text))));
         }
         list.push(row(clockText(r.arrive), r.stop.name, r.stop.detail,
-          !r.leg ? 'Meet here, then leave together' : r === rows.at(-1) ? `${d.title} ends here` : r.stop.stay ? `Stop for ${formatDuration(r.stop.stay * 60)}, leave ${clockText(r.leave)}` : 'Ride on', r.stop.note));
+          [stayText(r.stop), !r.leg ? 'Meet here, then leave together' : r === rows.at(-1) ? `${d.title} ends here` : r.stop.stay ? `leave ${clockText(r.leave)}` : 'Ride on'].filter(Boolean).join(r === rows.at(-1) || !r.leg ? '. ' : ', '), r.stop.note));
       }
-      return h('section', { class: 'day' },
-        h('h1', {}, `${d.title}: ${dateText(d.date, 'long')}`),
-        h('p', { class: 'detail' }, `${from ? from.name : rows[0].stop.name} to ${rows.at(-1)!.stop.name}. ${Math.round(km)} km, ${formatDuration(Math.round(ride / 300) * 300)} of riding, ends about ${clockText(end)}.`),
-        h('ol', { class: 'plan' }, ...list));
+      return inDayColor(h('section', { class: 'day' },
+        h('header', {}, h('b', {}, d.title), h('h1', {}, dateText(d.date, 'long')),
+          h('p', {}, `${from ? from.name : rows[0].stop.name} to ${rows.at(-1)!.stop.name}`)),
+        daySummary(km, ride, end),
+        h('ol', { class: 'plan' }, ...list)), i);
     }),
+    h('p', { class: 'note' }, 'Times are estimates without traffic. No expressways are used.'),
   );
 }
 const timeOf = (text: string) => Number(text.slice(0, 2)) * 60 + Number(text.slice(3));
@@ -487,7 +589,9 @@ function renderPlace() {
       h('div', {}, h('h1', {}, stop.name))),
     h('p', { class: 'detail' }, stop.detail),
     stop.note ? h('p', { class: 'memo' }, stop.note) : '',
-    h('p', { class: 'detail' }, `${DAYS[dayOf(stop)].title}, stop ${info.number}, about ${clockText(info.arrive)}`),
+    inDayColor(h('p', { class: 'where' }, h('b', { class: 'badge' }, String(info.number)), DAYS[dayOf(stop)].title, h('span', {}, dateText(DAYS[dayOf(stop)].date, 'short'))), dayOf(stop)),
+    h('dl', { class: 'facts' }, ...[['Arrive', shortClock(info.arrive)], ['Stay', stop.stay ? formatDuration(stop.stay * 60) : 'No stop'], ['Leave', stop === DAYS[dayOf(stop)].stops.at(-1) ? 'Day ends' : shortClock(info.leave)]]
+      .map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value)))),
     ...(stop.plans ?? []).map((p) => h('p', { class: 'detail' }, `On the way: ${p.title}, ${formatDuration(p.minutes * 60)}`)),
     h('div', { class: 'actions' },
       h('button', { type: 'button', class: 'primary', onclick: () => goToStop(stop) }, 'Directions'),
@@ -649,6 +753,7 @@ const renderFollow = () => document.body.classList.toggle('looking-around', view
 // Only gestures carry an originalEvent. Our own camera moves must not stop following.
 for (const type of ['dragstart', 'zoomstart', 'rotatestart', 'pitchstart'] as const) {
   map.on(type, (e) => {
+    if (e.originalEvent) mapMoved = true;
     if (view === 'nav' && e.originalEvent) {
       following = false;
       renderFollow();

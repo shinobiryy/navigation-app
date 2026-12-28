@@ -73,12 +73,62 @@ async function endsVisible(page, name) {
 const tab = (page, name) => page.locator('#tabs').getByRole('button', { name }).click();
 const cors = { 'Access-Control-Allow-Origin': '*' };
 
+async function swipe(page, x, y, dy) {
+  const cdp = await page.context().newCDPSession(page);
+  const at = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points });
+  await at('touchStart', [{ x, y }]);
+  for (let i = 1; i <= 10; i++) { await at('touchMove', [{ x, y: y + (dy * i) / 10 }]); await page.waitForTimeout(16); }
+  await at('touchEnd', []);
+  await page.waitForTimeout(1200);
+}
+const shown = (page) => page.evaluate(() => Math.round(innerHeight - document.querySelector('#panel').getBoundingClientRect().top));
+
+async function folding() {
+  const { context, page } = await open(phone);
+  await page.goto(url);
+  await page.waitForSelector('text=from you');
+  await page.waitForTimeout(3000);
+  const full = await shown(page);
+  await swipe(page, 200, 600, 250);
+  check('swiping down on the list leaves only the map', (await shown(page)) === 64, `${full} -> ${await shown(page)} px`);
+  check('the folded bar names the next stop', (await page.locator('.peek').innerText()).includes('Petron Gapan'));
+  await page.screenshot({ path: '.shots/15-folded.png' });
+  await swipe(page, 200, 745, -300);
+  check('swiping up brings the panel back', (await shown(page)) === full);
+  await swipe(page, 200, 650, -200);
+  const scrolled = await page.locator('#content').evaluate((e) => e.scrollTop);
+  await swipe(page, 200, 560, 60);
+  check('a scrolled list scrolls instead of folding', scrolled > 60 && (await shown(page)) === full, `scrolled ${scrolled}`);
+  await page.locator('#content').evaluate((e) => (e.scrollTop = 0));
+  for (const name of ['Itinerary', 'Attendees']) {
+    await tab(page, name);
+    await swipe(page, 200, 600, 200);
+    check(`${name} folds too`, (await shown(page)) === 64);
+    await page.locator('#fold').click();
+    // The slide is 0.28 s, but drawing the map in software can hold it up.
+    await page.waitForFunction((h) => Math.round(innerHeight - document.querySelector('#panel').getBoundingClientRect().top) === h, full, { timeout: 4000 }).catch(() => {});
+    check(`${name} opens again with a tap`, (await shown(page)) === full, `${await shown(page)} px`);
+  }
+  await swipe(page, 200, 745, 34);
+  check('a small slip does not fold it', (await shown(page)) === full);
+  await page.locator('#fold').click();
+  await page.waitForTimeout(1200);
+  await page.locator('.stop-pin').nth(4).click();
+  await page.waitForTimeout(600);
+  check('a stop tapped on the folded map opens in full', (await page.locator('.facts').innerText()).includes('45 min') && (await shown(page)) > 200);
+  await page.screenshot({ path: '.shots/16-place.png' });
+  check('no script errors (folding)', !page.errors.length, page.errors.join('; '));
+  await context.close();
+}
+
 async function rideAndItinerary() {
   const { context, page } = await open(phone);
   await page.goto(url);
   await page.waitForSelector('text=from you');
   await page.waitForTimeout(4000);
   check('day 1 lists 8 stops, starting from my location', (await page.locator('.stops li').count()) === 8, await page.locator('.stops li').first().innerText().then((t) => t.replaceAll('\n', ', ')));
+  const stays = await page.locator('.stops li').allInnerTexts();
+  check('the ride shows how long we stay at each stop', stays[1].includes('Stay 30 min, leave') && stays[4].includes('Stay 45 min') && !stays[0].includes('Stay'));
   check('stops are numbered on the map', (await page.locator('.stop-pin').allInnerTexts()).join() === '1,2,3,4,5,6,7,8');
   check('every stop of the day is visible above the panel', await page.evaluate(() => {
     const top = document.querySelector('#panel').getBoundingClientRect().top;
@@ -251,7 +301,7 @@ async function problems() {
   await context.close();
 }
 
-const all = { rideAndItinerary, startingPlace, rideHome, trip, problems };
+const all = { folding, rideAndItinerary, startingPlace, rideHome, trip, problems };
 const chosen = process.argv.slice(2);
 await Promise.all(Object.entries(all).filter(([n]) => !chosen.length || chosen.includes(n)).map(([name, run]) =>
   run().catch((e) => check(`${name} finished`, false, e.message.split('\n').slice(0, 4).join(' ')))));

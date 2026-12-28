@@ -1,6 +1,7 @@
 // The admin panel: swipe right to open, password to enter, then edit the ride for everyone.
 import { h } from './dom';
-import { legKey } from './nav';
+import { icons } from './icons';
+import { formatDuration, legKey } from './nav';
 import { cropPhoto, face } from './face';
 import { DAYS, PEOPLE, legs } from './plan';
 import type { Day, Person, Plan, Stop } from './ride';
@@ -85,7 +86,9 @@ export function setUpAdmin(app: App) {
 
   // ---------- Screens ----------
 
-  const header = (title: string) => h('header', {}, h('h1', {}, title), h('button', { type: 'button', onclick: () => dialog.close() }, 'Close'));
+  const header = (title: string) => h('header', {}, h('h1', {}, title), h('button', { type: 'button', class: 'x', 'aria-label': 'Close', onclick: () => dialog.close() }, icons.close()));
+  /** At the end of a box's title: a pencil when closed, an X when open. */
+  const toggleIcon = () => h('span', { class: 'toggle' }, icons.edit(), icons.close());
 
   function render() {
     if (!password) return renderLogin();
@@ -177,7 +180,6 @@ export function setUpAdmin(app: App) {
 
   function renderEditor() {
     let number = 0;
-    const total = allStops().length;
     const wrap = h('fieldset', { style: 'border:0;margin:0;padding:0;min-width:0' }, ...(part === 'people' ? peopleEditor() : [
       ...draft!.map((d, i) => h('section', { class: 'edit-day' },
         h('h1', {}, d.title || `Day ${i + 1}`),
@@ -185,7 +187,8 @@ export function setUpAdmin(app: App) {
         h('div', { class: 'pair' },
           field('Date', 'date', d.date, (v) => (d.date = v)),
           field('Leaves at', 'time', d.depart, (v) => (d.depart = v.slice(0, 5)))),
-        ...d.stops.flatMap((s) => (++number > 1 ? [plansEditor(s), stopEditor(d, i, s, number, total)] : [stopEditor(d, i, s, number, total)])),
+        i === 0 && h('p', { class: 'note' }, 'Hold a stop and drag it to change the order.'),
+        ...d.stops.flatMap((s) => (++number > 1 ? [plansEditor(s), stopEditor(d, s, number)] : [stopEditor(d, s, number)])),
         h('div', { class: 'actions' },
           h('button', { type: 'button', onclick: () => addStop(d) }, 'Add stop'),
           draft!.length > 1 && h('button', { type: 'button', class: 'danger', onclick: () => {
@@ -216,10 +219,20 @@ export function setUpAdmin(app: App) {
     showStatus();
   }
 
-  function stopEditor(d: Day, dayIndex: number, s: Stop, number: number, total: number) {
-    const title = h('span', {}, s.name || 'New stop');
-    const box = h('details', { open: openBox === s.id },
-      h('summary', {}, h('span', {}, String(number)), title),
+  function stopEditor(d: Day, s: Stop, number: number) {
+    const title = h('strong', {}, s.name || 'New stop');
+    const stay = h('small', {});
+    const showStay = () => (stay.textContent = s.stay ? `Stay ${formatDuration(s.stay * 60)}` : 'No stay time');
+    showStay();
+    const grip = h('button', { type: 'button', class: 'grip', 'aria-label': `Move ${s.name || 'new stop'}: drag, or press the up and down arrow keys` }, icons.grip());
+    grip.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      shift(s, e.key === 'ArrowUp' ? -1 : 1);
+      dialog.querySelector<HTMLElement>(`[data-stop="${CSS.escape(s.id)}"] .grip`)?.focus();
+    });
+    const box = h('details', { open: openBox === s.id, 'data-stop': s.id },
+      h('summary', {}, grip, h('b', { class: 'badge' }, String(number)), h('span', { class: 'name' }, title, stay), toggleIcon()),
       h('div', { class: 'fields' },
         field('Name', 'text', s.name, (v) => {
           s.name = v;
@@ -229,11 +242,12 @@ export function setUpAdmin(app: App) {
         area('Note', s.note ?? '', 500, (v) => (s.note = v || undefined), '(a short reminder for the riders)'),
         placePicker(s),
         h('div', { class: 'pair' },
-          minutes('Minutes at this stop', s.stay, 2880, (v) => (s.stay = v ?? 0)),
+          minutes('Minutes at this stop', s.stay, 2880, (v) => {
+            s.stay = v ?? 0;
+            showStay();
+          }),
           number > 1 && minutes('Riding minutes to here', s.ride, 2880, (v) => (s.ride = v), '(empty = estimate)')),
         h('div', { class: 'actions' },
-          h('button', { type: 'button', disabled: number === 1, onclick: () => shift(dayIndex, s, -1) }, 'Move up'),
-          h('button', { type: 'button', disabled: number === total, onclick: () => shift(dayIndex, s, 1) }, 'Move down'),
           h('button', { type: 'button', class: 'danger', disabled: d.stops.length === 1, onclick: () => {
             if (confirm(`Remove ${s.name || 'this stop'}${s.plans?.length ? ' and the plans on the way to it' : ''}?`)) edit(() => d.stops.splice(d.stops.indexOf(s), 1));
           } }, 'Remove'))));
@@ -247,9 +261,9 @@ export function setUpAdmin(app: App) {
     return h('div', { class: 'link' },
       ...plans.map((p, i) => {
         const key = `${s.id}/${i}`;
-        const title = h('span', {}, p.title || 'New plan');
+        const title = h('span', { class: 'name' }, p.title || 'New plan');
         const box = h('details', { open: openBox === key },
-          h('summary', {}, title),
+          h('summary', {}, title, toggleIcon()),
           h('div', { class: 'fields' },
             field('Trip or plan', 'text', p.title, (v) => {
               p.title = v;
@@ -289,7 +303,7 @@ export function setUpAdmin(app: App) {
     return [
       h('h1', {}, `Attendees (${people.length})`),
       ...people.map((p) => {
-        const title = h('span', {}, p.name || 'New attendee');
+        const title = h('span', { class: 'name' }, p.name || 'New attendee');
         const crop = h('div', {});
         const file = h('input', { type: 'file', accept: 'image/*' }) as HTMLInputElement;
         file.addEventListener('change', async () => {
@@ -303,7 +317,7 @@ export function setUpAdmin(app: App) {
           }
         });
         const box = h('details', { open: openBox === p.id },
-          h('summary', {}, picture(p), title),
+          h('summary', {}, picture(p), title, toggleIcon()),
           h('div', { class: 'fields' },
             field('Name', 'text', p.name, (v) => {
               p.name = v;
@@ -335,24 +349,159 @@ export function setUpAdmin(app: App) {
     ];
   }
 
+  // ---------- Changing the order ----------
+
+  /** Puts a stop in a day, at a place counted without the stop itself. */
+  function moveStop(s: Stop, to: Day, at: number) {
+    const from = draft!.find((d) => d.stops.includes(s))!;
+    if (from === to && from.stops.indexOf(s) === at) return;
+    if (from !== to && from.stops.length === 1) return say('A day needs at least one stop.', true);
+    edit(() => {
+      from.stops.splice(from.stops.indexOf(s), 1);
+      to.stops.splice(at, 0, s);
+    });
+    const first = allStops()[0];
+    if (first.plans?.length) say(`${first.name || 'This stop'} is now the first stop, so the plans on the way to it will be removed when you save.`, true);
+  }
   /** Moves a stop one place, into the next day when it is at the edge of its own. */
-  function shift(dayIndex: number, s: Stop, by: 1 | -1) {
-    const list = draft![dayIndex].stops;
-    const at = list.indexOf(s);
-    const to = at + by;
-    if (to >= 0 && to < list.length) {
-      edit(() => {
-        list.splice(at, 1);
-        list.splice(to, 0, s);
-      });
-    } else if (list.length > 1 && draft![dayIndex + by]) {
-      edit(() => {
-        list.splice(at, 1);
-        const other = draft![dayIndex + by].stops;
-        if (by < 0) other.push(s);
-        else other.unshift(s);
-      });
-    } else say('A day needs at least one stop.', true);
+  function shift(s: Stop, by: 1 | -1) {
+    const dayIndex = draft!.findIndex((d) => d.stops.includes(s));
+    const to = draft![dayIndex].stops.indexOf(s) + by;
+    const other = draft![dayIndex + by];
+    if (to >= 0 && to < draft![dayIndex].stops.length) moveStop(s, draft![dayIndex], to);
+    else if (other) moveStop(s, other, by < 0 ? other.stops.length : 0);
+  }
+
+  interface Drag {
+    box: HTMLDetailsElement;
+    stop: Stop;
+    pointer: number;
+    startY: number;
+    y: number;
+    scroll: number;
+    line: HTMLElement;
+    target: { day: Day; at: number } | null;
+  }
+  let drag: Drag | null = null;
+  /** A finger resting on a stop, before it counts as holding. */
+  let hold: { timer: number; x: number; y: number; pointer: number } | null = null;
+  /** The press that ended a drag must not also open the stop. */
+  let dropped = false;
+  const letGoOfHold = () => {
+    clearTimeout(hold?.timer);
+    hold = null;
+  };
+
+  dialog.addEventListener('pointerdown', (e) => {
+    if (drag) return;
+    dropped = false;
+    letGoOfHold();
+    const target = e.target as Element;
+    const box = target.closest('summary')?.parentElement as HTMLDetailsElement | undefined;
+    const stop = box?.dataset.stop && allStops().find((s) => s.id === box.dataset.stop);
+    if (!box || !stop || saving || !e.isPrimary || e.button) return;
+    const start = () => {
+      hold = null;
+      startDrag(box, stop, e.pointerId, e.clientY);
+    };
+    if (target.closest('.grip')) start();
+    else hold = { timer: window.setTimeout(start, 350), x: e.clientX, y: e.clientY, pointer: e.pointerId };
+  });
+  addEventListener('pointermove', (e) => {
+    if (hold?.pointer === e.pointerId && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 8) letGoOfHold();
+    if (drag?.pointer !== e.pointerId) return;
+    drag.y = e.clientY;
+    followFinger();
+  });
+  addEventListener('pointerup', (e) => {
+    letGoOfHold();
+    if (drag?.pointer === e.pointerId) endDrag(true);
+  });
+  addEventListener('pointercancel', () => {
+    letGoOfHold();
+    endDrag(false);
+  });
+  dialog.addEventListener('close', () => {
+    letGoOfHold();
+    endDrag(false);
+  });
+  // While a stop is held, the finger moves the stop and not the list.
+  dialog.addEventListener('touchmove', (e) => {
+    if (drag && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  dialog.addEventListener('contextmenu', (e) => {
+    if (drag || hold) e.preventDefault();
+  });
+  dialog.addEventListener('click', (e) => {
+    if (!dropped) return;
+    dropped = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+
+  function startDrag(box: HTMLDetailsElement, stop: Stop, pointer: number, y: number) {
+    const body = dialog.querySelector('.body')!;
+    box.open = false;
+    const line = h('div', { class: 'drop-line', hidden: true });
+    box.closest('fieldset')!.append(line);
+    box.classList.add('dragged');
+    dialog.classList.add('sorting');
+    navigator.vibrate?.(15);
+    drag = { box, stop, pointer, startY: y, y, scroll: body.scrollTop, line, target: null };
+    requestAnimationFrame(scrollAtEdges);
+  }
+
+  /** Moves the held stop and works out where it would land. */
+  function followFinger() {
+    if (!drag) return;
+    const { box, line } = drag;
+    const body = dialog.querySelector('.body')!;
+    box.style.transform = `translateY(${drag.y - drag.startY + body.scrollTop - drag.scroll}px) scale(1.02)`;
+    const held = box.getBoundingClientRect();
+    const middle = held.top + held.height / 2;
+    const sections = [...dialog.querySelectorAll<HTMLElement>('.edit-day')];
+    const index = Math.max(0, sections.filter((s) => s.getBoundingClientRect().top <= middle).length - 1);
+    const others = [...sections[index].querySelectorAll<HTMLElement>(':scope > details')].filter((d) => d !== box);
+    let at = others.findIndex((d) => {
+      const r = d.getBoundingClientRect();
+      return middle < r.top + r.height / 2;
+    });
+    if (at < 0) at = others.length;
+    const day = draft![index];
+    drag.target = { day, at };
+    line.hidden = !others.length || day.stops.indexOf(drag.stop) === at;
+    if (line.hidden) return;
+    // The plans above a stop belong to it, so the gap is above them.
+    const after = others[at];
+    const above = after?.previousElementSibling;
+    const edge = after
+      ? (above?.classList.contains('link') ? above : after).getBoundingClientRect().top - 5
+      : others[others.length - 1].getBoundingClientRect().bottom + 4;
+    line.style.top = `${edge - line.parentElement!.getBoundingClientRect().top}px`;
+  }
+
+  function scrollAtEdges() {
+    if (!drag) return;
+    const body = dialog.querySelector('.body')!;
+    const { top, bottom } = body.getBoundingClientRect();
+    const past = drag.y < top + 70 ? drag.y - top - 70 : drag.y > bottom - 70 ? drag.y - bottom + 70 : 0;
+    if (past && drag.y !== drag.startY) {
+      body.scrollTop += Math.max(-12, Math.min(12, past / 5));
+      followFinger();
+    }
+    requestAnimationFrame(scrollAtEdges);
+  }
+
+  function endDrag(drop: boolean) {
+    if (!drag) return;
+    const { box, stop, line, target } = drag;
+    drag = null;
+    dropped = drop;
+    line.remove();
+    box.classList.remove('dragged');
+    box.style.transform = '';
+    dialog.classList.remove('sorting');
+    if (drop && target) moveStop(stop, target.day, target.at);
   }
 
   const blank = (): Stop => ({ id: `s-${crypto.randomUUID().slice(0, 13)}`, name: '', detail: '', pos: [NaN, NaN], stay: 30 });

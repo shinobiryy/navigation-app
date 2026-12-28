@@ -30,6 +30,14 @@ export function stepIcon(type: number): SVGElement {
 }
 
 export const icons = {
+  close: () => svg('<path d="M6 6l12 12M18 6 6 18"/>'),
+  edit: () => svg('<path d="M4 20l1-4.500L16 4.500l3.500 3.500L8.500 19 4 20zM13.500 7l3.500 3.500"/>'),
+  grip: () => svg('<path d="M5 9h14M5 15h14"/>'),
+  clock: () => svg('<circle cx="12" cy="12" r="8.500"/><path d="M12 7.500V12l3 2"/>'),
+  up: () => svg('<path d="M6 15l6-6 6 6"/>'),
+  ride: () => svg('<circle cx="6" cy="18.500" r="2.500"/><circle cx="18" cy="5.500" r="2.500"/><path d="M8.500 18.500H15a3.250 3.250 0 0 0 0-6.500H9a3.250 3.250 0 0 1 0-6.500h6.500"/>'),
+  itinerary: () => svg('<rect x="4" y="5" width="16" height="15" rx="2.500"/><path d="M4 10h16M8.500 3v4M15.500 3v4M8 14.500h5"/>'),
+  people: () => svg('<circle cx="9" cy="8" r="3.500"/><path d="M2.500 20a6.500 6.500 0 0 1 13 0M16 4.800a3.500 3.500 0 0 1 0 6.400M18.500 14.500a6.500 6.500 0 0 1 3 5.500"/>'),
   back: () => svg('<path d="M20 12H4M10 6l-6 6 6 6"/>'),
   locate: () => svg('<circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'),
 };

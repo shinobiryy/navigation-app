@@ -51,6 +51,22 @@ async function swipe(page, x, y, dx, dy = 0) {
   await at('touchEnd', []);
   await page.waitForTimeout(300);
 }
+/** Drags with a finger: on the handle at once, elsewhere on the stop after holding it. */
+async function dragTo(page, from, to, hold) {
+  const [f, t] = [await from.boundingBox(), await to.boundingBox()];
+  const cdp = await page.context().newCDPSession(page);
+  const at = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points });
+  const x = f.x + f.width / 2;
+  const y = f.y + f.height / 2;
+  const end = t.y + t.height / 2 + (t.y > f.y ? 20 : -20);
+  await at('touchStart', [{ x, y }]);
+  await page.waitForTimeout(hold);
+  for (let i = 1; i <= 12; i++) { await at('touchMove', [{ x, y: y + ((end - y) * i) / 12 }]); await page.waitForTimeout(16); }
+  await page.screenshot({ path: '.shots/17-admin-drag.png' });
+  await at('touchEnd', []);
+  await page.waitForTimeout(200);
+}
+const names = (page) => page.locator('#admin [data-stop] .name strong').allInnerTexts();
 const isOpen = (page) => page.locator('#admin').evaluate((d) => d.open);
 const saved = (page) => page.waitForFunction(() => /Everyone has/.test(document.querySelector('#admin .status')?.textContent), null, { timeout: 60000 });
 
@@ -92,8 +108,10 @@ try {
   // The admin moves that stop, changes a stop length and the start time.
   await a.locator('#admin input[type=time]').first().fill('04:00');
   await a.locator('#admin summary').first().click();
-  await a.screenshot({ path: '.shots/10-admin-edit.png' });
   const first = a.locator('#admin details').first();
+  await a.evaluate(() => (document.querySelector('#admin .body').scrollTop = 0));
+  await a.screenshot({ path: '.shots/10-admin-edit.png' });
+  check('an open stop shows an X and not the word Close', !/\bClose\b/.test(await a.locator('#admin').innerText()));
   await first.locator('input[type=search]').fill('15.295432, 120.9487543');
   await first.locator('.places button').first().click();
   await a.locator('#admin summary').nth(1).click();
@@ -107,7 +125,7 @@ try {
   await r.getByRole('button', { name: 'End' }).click();
   await r.locator('#tabs').getByRole('button', { name: 'Itinerary' }).click();
   let plan = await r.locator('#content').innerText();
-  check('the itinerary shows the new times', plan.includes('4:00 AM') && plan.includes('Stop for 55 min'));
+  check('the itinerary shows the new times', plan.includes('4:00 AM') && plan.includes('Stay 55 min'));
 
   // Add a stop, move another one, and add a day, while the rider reads the itinerary.
   await a.getByRole('button', { name: 'Add stop' }).first().click();
@@ -128,8 +146,32 @@ try {
   check('a removed stop disappears live', true);
 
   // Swap Malico Viewpoint and the park: three roads change.
-  await a.locator('#admin summary').nth(2).click();
-  await a.locator('#admin details').nth(2).getByRole('button', { name: 'Move down' }).click();
+  const stops = a.locator('#admin [data-stop]');
+  await a.locator('#admin details[open] > summary').evaluateAll((all) => all.forEach((s) => s.click()));
+  await stops.nth(1).scrollIntoViewIfNeeded();
+  const order = await names(a);
+  await stops.nth(2).evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  await dragTo(a, stops.nth(2).locator('.name'), stops.nth(3), 0);
+  check('a quick swipe on a stop scrolls and moves nothing', (await names(a)).join() === order.join());
+  await stops.nth(2).evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  await dragTo(a, stops.nth(2).locator('.name'), stops.nth(3), 500);
+  const swapped = await names(a);
+  check('holding and dragging a stop moves it', swapped[2] === order[3] && swapped[3] === order[2] && swapped.length === order.length, swapped.slice(1, 5).join(', '));
+  check('dragging does not open the stop', (await a.locator('#admin details[open]').count()) === 0);
+  await stops.nth(3).evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  await dragTo(a, stops.nth(3).locator('.grip'), stops.nth(2), 0);
+  check('the handle drags at once, upwards too', (await names(a)).join() === order.join());
+  await stops.nth(2).locator('.grip').press('ArrowDown');
+  check('arrow keys on the handle move it as well', (await names(a)).join() === swapped.join());
+  // Between days: the last stop of day 1 to the start of day 2 and back.
+  await stops.nth(8).evaluate((e) => e.scrollIntoView({ block: 'end' }));
+  await dragTo(a, stops.nth(7).locator('.grip'), stops.nth(8), 0);
+  const perDay = () => a.locator('.edit-day').evaluateAll((d) => d.map((x) => x.querySelectorAll('[data-stop]').length).join());
+  check('a stop can be dragged to another day', (await perDay()) === '7,4', await perDay());
+  // The list scrolls near its edge, so the place in day 2 varies. One press moves the stop one place.
+  const presses = (await names(a)).indexOf(order[7]) - 6;
+  for (let i = 0; i < presses; i++) await stops.nth((await names(a)).indexOf(order[7])).locator('.grip').press('ArrowUp');
+  check('and back', (await perDay()) === '8,3' && (await names(a)).join() === swapped.join(), `${await perDay()} after ${presses} presses`);
   await a.getByRole('button', { name: 'Save for everyone' }).click();
   await saved(a);
   await r.waitForFunction(() => { const t = document.querySelector('#content').textContent; return t.indexOf('Mangili') < t.indexOf('Malico Viewpoint'); });
