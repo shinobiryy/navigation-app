@@ -9,8 +9,11 @@ import {
 import { FriendlyError, PHILIPPINES, findRoute, searchPlaces, type Place } from './services';
 import { icons, stepIcon } from './icons';
 import { loadDone, loadSaved, samePlace, storeDone, storeSaved } from './saved';
-import { DAYS, type Stop } from './ride';
-import { STOPS, clockText, dateText, legShape, legTo, timetable } from './plan';
+import type { Stop } from './ride';
+import { DAYS, STOPS, clockText, dateText, legShape, legTo, setPlan, timetable } from './plan';
+import { h } from './dom';
+import { loadPlan, watchPlan, type Plan } from './sync';
+import { setUpAdmin } from './admin';
 
 setWorkerUrl(workerUrl);
 
@@ -22,17 +25,9 @@ const backButton = $('back');
 const locateButton = $('locate');
 const message = $('message');
 
-type Child = Node | string | null | false;
-/** Builds elements from text nodes only, so place names can never be read as HTML. */
-function h(tag: string, props: Record<string, unknown> = {}, ...children: Child[]): HTMLElement {
-  const node = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k === 'onclick') node.addEventListener('click', v as EventListener);
-    else if (v !== false && v != null) node.setAttribute(k, v === true ? '' : String(v));
-  }
-  node.append(...children.filter((c): c is Node | string => c !== null && c !== false));
-  return node;
-}
+const kept = loadPlan();
+if (kept) setPlan(kept.days, kept.legs);
+let planVersion = kept?.version ?? 0;
 
 type View = 'home' | 'place' | 'route' | 'nav';
 let view: View = 'home';
@@ -121,15 +116,17 @@ function drawRoute() {
   });
 }
 
-const DAY_COLORS = ['#0b7a5e', '#b5460f'];
-const stopMarkers = STOPS.map((stop, i) => {
+const DAY_COLORS = ['#0b7a5e', '#b5460f', '#6a3fb5', '#a3245f'];
+const dayColor = (i: number) => DAY_COLORS[i % DAY_COLORS.length];
+const makeMarkers = () => STOPS.map((stop, i) => {
   const element = h('button', { type: 'button', class: 'stop-pin', 'aria-label': `Stop ${i + 1}: ${stop.name}`, onclick: (e: Event) => {
     e.stopPropagation();
     if (view === 'home' && !pickingStart || view === 'place') openStop(stop);
   } }, String(i + 1));
-  element.style.background = DAY_COLORS[dayOf(stop)];
+  element.style.background = dayColor(dayOf(stop));
   return new Marker({ element }).setLngLat(stop.pos);
 });
+let stopMarkers = makeMarkers();
 
 /** The chosen day's roads and stops. Hidden while a single route is on the map. */
 function drawPlan() {
@@ -141,7 +138,7 @@ function drawPlan() {
   });
   if (!mapReady) return;
   const line = (coordinates: LngLat[], isApproach: boolean) => ({
-    type: 'Feature' as const, properties: { approach: isApproach, color: DAY_COLORS[day] }, geometry: { type: 'LineString' as const, coordinates },
+    type: 'Feature' as const, properties: { approach: isApproach, color: dayColor(day) }, geometry: { type: 'LineString' as const, coordinates },
   });
   const lines = show ? DAYS[day].stops.filter((s) => legTo(s.id)).map((s) => line(legShape(s.id), false)) : [];
   if (show && day === 0 && approach) lines.push(line(approach.shape, true));
@@ -227,13 +224,19 @@ function watchLocation() {
   );
 }
 
+let approachAbort = new AbortController();
 async function loadApproach() {
   const first = STOPS[0];
+  approachAbort.abort();
+  const { signal } = (approachAbort = new AbortController());
   if (!fix || done.length) return;
   try {
-    approach = await findRoute(fix.pos, first.pos, [], 1, new AbortController().signal);
+    const found = await findRoute(fix.pos, first.pos, [], 1, signal);
+    if (signal.aborted) return;
+    approach = found;
     approachNote = '';
   } catch (e) {
+    if (signal.aborted) return;
     approachNote = explain(e);
   }
   if (view === 'home') {
@@ -389,13 +392,13 @@ function renderRide() {
           h('div', {}, h('small', {}, done.length ? 'Next stop' : 'First stop'), h('strong', {}, next.name)),
           h('button', { type: 'button', class: 'primary', onclick: () => goToStop(next) }, 'Go'))
       : h('p', { class: 'note' }, 'All stops are done. Welcome home!'),
-    h('ol', { class: 'stops' }, ...timetable(DAYS[day]).rows.map(({ stop, number, leg, arrive }) => {
+    h('ol', { class: 'stops' }, ...timetable(DAYS[day]).rows.map(({ stop, number, leg, seconds, arrive }) => {
       const isDone = done.includes(stop.id);
       const badge = h('b', { class: 'badge' }, isDone ? '✓' : String(number));
-      badge.style.background = DAY_COLORS[day];
+      badge.style.background = dayColor(day);
       return h('li', {}, h('button', { type: 'button', class: isDone ? 'done' : null, onclick: () => openStop(stop) },
         badge,
-        h('span', {}, h('strong', {}, stop.name), h('small', {}, leg ? legText(leg.km, leg.seconds) : approach ? `${legText(approach.km, approach.seconds)} from you` : 'From your location')),
+        h('span', {}, h('strong', {}, stop.name), h('small', {}, leg ? legText(leg.km, seconds) : approach ? `${legText(approach.km, approach.seconds)} from you` : 'From your location')),
         h('em', {}, clockText(arrive).replace(/ \(.*/, '')),
       ));
     })),
@@ -413,18 +416,18 @@ function renderItinerary() {
       const { rows, km, ride, end } = timetable(d);
       const from = i ? DAYS[i - 1].stops.at(-1)! : null;
       const row = (time: string, name: string, detail: string, extra: string) =>
-        h('li', {}, h('time', {}, time), h('div', {}, h('strong', {}, name), h('small', {}, detail), extra && h('small', {}, extra)));
+        h('li', {}, h('time', {}, time), h('div', {}, h('strong', {}, name), h('small', {}, detail), extra && h('small', { class: 'extra' }, extra)));
       const travel = (text: string) => h('li', { class: 'travel' }, h('span', {}), h('div', {}, text));
       const list: HTMLElement[] = [];
       if (from) list.push(row(clockText(timeOf(d.depart)), from.name, from.detail, 'Leave'));
       for (const r of rows) {
         const rest = r.stop.rest ? `, plus ${formatDuration(r.stop.rest * 60)} of breaks` : '';
-        if (r.leg) list.push(travel(`Ride ${legText(r.leg.km, r.leg.seconds)}${rest}`));
+        if (r.leg) list.push(travel(`Ride ${legText(r.leg.km, r.seconds)}${rest}`));
         else list.push(travel(approach
           ? `From your location: ${legText(approach.km, approach.seconds)}. Leave by ${clockText(r.leave - approach.seconds / 60)}.`
           : approachNote || 'From your own location. Turn on location to see your ride there.'));
         list.push(row(clockText(r.arrive), r.stop.name, r.stop.detail,
-          !r.leg ? 'Meet here, then leave together' : r === rows.at(-1) ? `${d.title} ends here` : `Stop for ${formatDuration(r.stop.stay * 60)}, leave ${clockText(r.leave)}`));
+          !r.leg ? 'Meet here, then leave together' : r === rows.at(-1) ? `${d.title} ends here` : r.stop.stay ? `Stop for ${formatDuration(r.stop.stay * 60)}, leave ${clockText(r.leave)}` : 'Ride on'));
       }
       return h('section', { class: 'day' },
         h('h1', {}, `${d.title}: ${dateText(d.date, 'long')}`),
@@ -633,6 +636,8 @@ let along = 0;
 let lastMatch: Match | null = null;
 let rerouteAbort: AbortController | null = null;
 let lastReroute = 0;
+/** Set when a plan change could not be routed yet. It is tried again as the rider moves. */
+let planRetry = '';
 let wakeLock: WakeLockSentinel | null = null;
 
 async function keepAwake() {
@@ -665,6 +670,7 @@ function startNavigation() {
 function stopNavigation() {
   rerouteAbort?.abort();
   rerouteAbort = null;
+  planRetry = '';
   wakeLock?.release();
   wakeLock = null;
   meDot.classList.remove('moving');
@@ -710,7 +716,12 @@ function follow() {
   showMarker(me, lastMatch.point);
   me.setRotationAlignment('map').setRotation(m.bearing);
   if (following) moveCamera(lastMatch);
-  if (onRoute && hasArrived(route, along, fix)) return arrive();
+  if (planRetry && !rerouteAbort && Date.now() - lastReroute > 15000) {
+    const note = planRetry;
+    planRetry = '';
+    reroute(note);
+  }
+  if (!planRetry && !rerouteAbort && onRoute && hasArrived(route, along, fix)) return arrive();
   renderProgress();
   if (lost) reroute();
 }
@@ -729,11 +740,13 @@ function renderProgress() {
   );
 }
 
-async function reroute() {
-  if (rerouteAbort || Date.now() - lastReroute < 10000) return;
+/** `planNote` is set when the admin changed the ride, which must not wait for the usual pause. */
+async function reroute(planNote = '') {
+  if (planNote) rerouteAbort?.abort();
+  else if (rerouteAbort || Date.now() - lastReroute < 10000) return;
   lastReroute = Date.now();
   const abort = (rerouteAbort = new AbortController());
-  say('You left the route. Finding a new one…', 0);
+  say(planNote || 'You left the route. Finding a new one…', 0);
   try {
     const next = await routeTo(fix!.pos, target!, abort.signal);
     if (abort.signal.aborted) return;
@@ -741,11 +754,12 @@ async function reroute() {
     along = 0;
     offRoute.reset();
     drawRoute();
-    say('Route updated.', 3000);
+    say(planNote ? `${planNote} Route updated.` : 'Route updated.', planNote ? 10000 : 3000);
     renderProgress();
   } catch (e) {
     if (abort.signal.aborted) return;
-    say(`${explain(e)} Still showing the old route.`);
+    if (planNote) planRetry = planNote;
+    say(`${planNote} ${explain(e)} Still showing the old route.`.trim());
   }
   rerouteAbort = null;
 }
@@ -764,6 +778,57 @@ function arrive() {
   say(`You have arrived at ${name}.${next ? ` Next stop: ${next.name}.` : ''}`, 10000);
 }
 
+// ---------- Live plan ----------
+
+/** Swaps in a plan saved by the admin, whatever the rider is doing at the time. */
+function applyPlan(plan: Plan) {
+  // The version can go down only if the server was set up again, so any difference counts.
+  if (plan.version === planVersion) return;
+  planVersion = plan.version;
+  const stop = stopFor(target);
+  const wasNext = !!stop && stop === nextStop();
+  const firstPos = STOPS[0].pos.join();
+  for (const m of stopMarkers) m.remove();
+  setPlan(plan.days, plan.legs);
+  stopMarkers = makeMarkers();
+  day = Math.min(day, DAYS.length - 1);
+  if (STOPS[0].pos.join() !== firstPos) {
+    approach = null;
+    loadApproach();
+  }
+  if (stop) {
+    const same = STOPS.find((s) => s.id === stop.id);
+    // Riders heading for the next stop follow the plan. Someone who picked another stop keeps it while it exists.
+    const now = (wasNext ? nextStop() : same) ?? same ?? nextStop();
+    if (!now) {
+      if (view === 'nav') stopNavigation();
+      else showHome();
+      say('The ride plan was changed. All stops are done.');
+      return;
+    }
+    const moved = now.id !== stop.id || now.pos.join() !== stop.pos.join() || JSON.stringify(now.via) !== JSON.stringify(stop.via);
+    target = asPlace(now);
+    day = dayOf(now);
+    if (view === 'nav') {
+      if (moved) reroute(`The ride plan was changed. Now going to ${now.name}.`);
+      return;
+    }
+    if (view === 'route') {
+      if (moved) openRoute();
+      else renderRoute();
+    } else if (view === 'place') openPlace(target, moved);
+  } else if (view === 'home' && !pickingStart && tab !== 'search') {
+    const at = content.scrollTop;
+    renderHome();
+    content.scrollTop = at;
+    if (tab === 'ride') fitDay();
+  }
+  drawPlan();
+  say('The ride plan was updated.');
+}
+
+setUpAdmin({ version: () => planVersion, near: () => fix?.pos ?? null });
 showHome();
 fitDay();
 watchLocation();
+watchPlan(applyPlan, (connected) => document.body.classList.toggle('no-sync', !connected));

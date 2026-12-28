@@ -5,14 +5,21 @@ Expressways are never used.
 
 ## Changing the ride
 
-Edit `src/ride.ts` (stops, dates, start times, minutes per stop), then:
+Swipe right in the app and enter the admin password. Saving updates every open phone at once.
+
+The shared plan and the password are held by a small Cloudflare Worker in `server/`. The password is the secret
+`ADMIN_PASSWORD` there and must never be put in this repository. The app finds the server through `VITE_SYNC_URL` in `.env`.
+`src/ride.ts` is only the starting plan, used until the first save. After changing it, run `npm run ride`.
+
+## Working on the app
 
     npm install
-    npm run ride           # works out the roads again and saves them; needed when stops move
-    npm run dev            # work on it locally
+    npm run dev
     npm test               # plan and navigation logic
     npm run build
-    npm run test:browser   # needs Chrome and an internet connection
+    npm run test:browser   # riders; needs Chrome and an internet connection
+    npm run test:admin     # admin and live updates, on a local copy of the server
+    npm run deploy:server
 
 The live site is the contents of `dist`, published on the `gh-pages` branch.
 

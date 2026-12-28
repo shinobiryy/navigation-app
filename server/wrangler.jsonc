@@ -1,0 +1,9 @@
+{
+  "name": "ride-navigation",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "RIDE", "class_name": "Ride" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ride"] }],
+  "vars": { "APP_ORIGIN": "https://shinobiryy.github.io" }
+  // ADMIN_PASSWORD is a secret. Set it with: npx wrangler secret put ADMIN_PASSWORD -c server/wrangler.jsonc
+}

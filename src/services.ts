@@ -32,6 +32,13 @@ async function getJson(service: string, url: string, init: RequestInit, signal: 
 }
 
 export async function searchPlaces(query: string, near: LngLat | null, signal: AbortSignal): Promise<Place[]> {
+  const typed = query.match(/^\s*\(?\s*(\d{1,2}\.\d+)\s*,\s*(1\d{2}\.\d+)\s*\)?\s*$/);
+  if (typed) {
+    // Coordinates copied from a map app, for places the search does not know.
+    const [lat, lng] = [Number(typed[1]), Number(typed[2])];
+    const [west, south, east, north] = PHILIPPINES;
+    return lng >= west && lng <= east && lat >= south && lat <= north ? [{ name: 'Dropped pin', detail: `${lat}, ${lng}`, pos: [lng, lat] }] : [];
+  }
   const params = new URLSearchParams({ q: query, limit: '10', lang: 'en', bbox: PHILIPPINES.join(',') });
   if (near) {
     // About 1 km precision is enough to rank nearby places first.

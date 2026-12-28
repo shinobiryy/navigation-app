@@ -1,5 +1,5 @@
-// THE RIDE PLAN. Change stops, dates, start times and stop lengths here, then run "npm run ride" to
-// work out the roads again. Positions are [longitude, latitude].
+// THE STARTING RIDE PLAN. Once a plan is saved in the admin panel, every phone uses that one instead.
+// After changing this file, run "npm run ride" to work out the roads again. Positions are [longitude, latitude].
 import type { LngLat } from './nav';
 
 export interface Stop {
@@ -13,6 +13,8 @@ export interface Stop {
   via?: LngLat[];
   /** Minutes of rest added on the way to this stop. */
   rest?: number;
+  /** Riding minutes to this stop, typed in by the admin in place of the estimate. */
+  ride?: number;
 }
 
 export interface Day {

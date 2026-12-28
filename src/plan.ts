@@ -1,32 +1,35 @@
 // Turns the ride plan into a timetable: no DOM or network, so it can be unit tested.
 import { decodeShape, type LngLat } from './nav';
-import { DAYS, type Day, type Stop } from './ride';
+import { DAYS as FIRST_DAYS, type Day, type Stop } from './ride';
+import type { Leg } from './roads';
 import saved from './ride-routes.json';
 
-export interface Leg {
-  key: string;
-  km: number;
-  seconds: number;
-  /** Riding time divided by the routing service's slow scooter time, for live routes on the same road. */
-  pace: number;
-  shape: string;
-}
-const legs = saved as Record<string, Leg | undefined>;
+export let DAYS: Day[] = FIRST_DAYS;
+export let STOPS: Stop[] = DAYS.flatMap((d) => d.stops);
+export let legs = saved as Record<string, Leg | undefined>;
 const shapes = new Map<string, LngLat[]>();
+
+/** Replaces the whole plan. Everything that imports DAYS, STOPS or legs sees the new one. */
+export function setPlan(days: Day[], nextLegs: Record<string, Leg | undefined>) {
+  DAYS = days;
+  STOPS = days.flatMap((d) => d.stops);
+  legs = nextLegs;
+  shapes.clear();
+}
 
 /** The leg that ends at a stop. The first stop has none: everyone rides there from their own place. */
 export const legTo = (id: string): Leg | null => legs[id] ?? null;
 export function legShape(id: string): LngLat[] {
-  if (!shapes.has(id)) shapes.set(id, legs[id] ? decodeShape(legs[id].shape) : []);
+  if (!shapes.has(id)) shapes.set(id, legs[id] ? decodeShape(legs[id]!.shape) : []);
   return shapes.get(id)!;
 }
-
-export const STOPS: Stop[] = DAYS.flatMap((d) => d.stops);
 
 export interface Row {
   stop: Stop;
   number: number;
   leg: Leg | null;
+  /** Seconds of riding to the stop: the admin's own number, or the estimate. */
+  seconds: number;
   /** Minutes after midnight on the day of the ride. Can pass 1440. */
   arrive: number;
   leave: number;
@@ -39,14 +42,15 @@ export function timetable(day: Day): { rows: Row[]; km: number; ride: number; en
   let ride = 0;
   const rows = day.stops.map((stop) => {
     const leg = legTo(stop.id);
+    const seconds = leg ? (stop.ride !== undefined ? stop.ride * 60 : leg.seconds) : 0;
     if (leg) {
       km += leg.km;
-      ride += leg.seconds;
-      clock += leg.seconds / 60 + (stop.rest ?? 0);
+      ride += seconds;
+      clock += seconds / 60 + (stop.rest ?? 0);
     }
     const arrive = clock;
     clock += stop.stay;
-    return { stop, number: STOPS.indexOf(stop) + 1, leg, arrive, leave: clock };
+    return { stop, number: STOPS.indexOf(stop) + 1, leg, seconds, arrive, leave: clock };
   });
   return { rows, km, ride, end: rows[rows.length - 1].arrive };
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { cumulative, decodeShape, encodeShape, legKey, metres, simplify, viasAhead, type LngLat } from '../src/nav';
 import { STOPS, clockText, dateText, legShape, legTo, timetable } from '../src/plan';
 import { DAYS } from '../src/ride';
+import { splitPoints } from '../src/roads';
 
 describe('the ride plan', () => {
   it('has saved roads that match the stops. If this fails, run "npm run ride"', () => {
@@ -44,5 +45,29 @@ describe('long legs', () => {
     const s: LngLat[] = [[120.9, 15.2], [120.95, 15.20001], [121, 15.2], [121, 15.3]];
     expect(decodeShape(encodeShape(s))).toEqual(s);
     expect(simplify(s, 8)).toEqual([s[0], s[2], s[3]]);
+  });
+});
+
+describe('splitting a long road', () => {
+  // About 333 km north, with the middle on an expressway.
+  const road: LngLat[] = Array.from({ length: 31 }, (_, i) => [121, 14 + i / 10]);
+  it('makes parts under 200 km', () => {
+    const p = splitPoints(road, [{ street_names: ['1'], begin_shape_index: 0, end_shape_index: 30 }]);
+    expect(p).toHaveLength(2);
+    [road[0], ...p, road[30]].reduce((a, b) => (expect(metres(a, b)).toBeLessThan(200_000), b));
+  });
+  it('never splits on an expressway', () => {
+    const p = splitPoints(road, [
+      { street_names: ['1'], begin_shape_index: 0, end_shape_index: 8 },
+      { street_names: ['E1'], highway: true, begin_shape_index: 8, end_shape_index: 11 },
+      { begin_shape_index: 11, end_shape_index: 12 },
+      { street_names: ['1'], begin_shape_index: 12, end_shape_index: 30 },
+    ]);
+    expect(p[0][1] < 14.8 || p[0][1] > 15.2).toBe(true);
+  });
+  it('uses the riding time typed by the admin', () => {
+    const day = structuredClone(DAYS[0]);
+    day.stops[1].ride = 100;
+    expect(timetable({ ...day, stops: day.stops.slice(0, 2) }).rows[1].arrive).toBe(400);
   });
 });
