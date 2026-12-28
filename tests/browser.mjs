@@ -92,6 +92,7 @@ async function rideAndItinerary() {
   await tab(page, 'Itinerary');
   const plan = await page.locator('#content').innerText();
   check('itinerary shows both dates', plan.includes('Friday, January 15, 2027') && plan.includes('Saturday, January 16, 2027'));
+  check('itinerary has Mt. Olis and the breaks on the way home', plan.includes('Mt. Olis View Point') && !plan.includes('Polis') && /\+1 h\s+Breaks/.test(plan));
   check('itinerary shows when to leave home', /Leave by \d+:\d\d [AP]M/.test(plan));
   check('no sideways scrolling on phone', await noOverflow(page));
   await page.screenshot({ path: '.shots/3-itinerary.png' });
@@ -108,32 +109,23 @@ async function rideAndItinerary() {
   await context.close();
 }
 
-async function searchAndSave() {
-  const { context, page } = await open(phone);
+async function startingPlace() {
+  const { context, page } = await open(phone, false);
   await page.goto(url);
-  await tab(page, 'Search');
-  await page.fill('#query', 'Petron Cabanatuan');
-  await page.waitForSelector('.places button');
-  check('live search shows suggestions', (await page.locator('.places button').count()) > 0);
-  await page.locator('.places button').first().click();
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await page.fill('#save-name', '<b>Fuel</b>');
-  await page.getByRole('button', { name: 'Save place' }).click();
-  await page.waitForSelector('text=Remove from saved');
-  await page.getByRole('button', { name: 'Back' }).click();
+  check('there is no search on the main screen', !(await page.locator('#query').isVisible()) && (await page.locator('#tabs').innerText()).replace(/\s+/g, ' ') === 'Ride Itinerary Attendees');
+  await tab(page, 'Attendees');
+  check('attendees can be opened', (await page.locator('#content').innerText()).includes('Nobody has been added yet'));
+  await tab(page, 'Ride');
+  await page.getByRole('button', { name: 'Go', exact: true }).click();
+  await page.getByRole('button', { name: 'Choose starting place' }).click();
   await page.fill('#query', 'Berlin Alexanderplatz');
-  await page.waitForFunction(() => /Nothing found/.test(document.querySelector('#content').textContent) || document.querySelector('.places em'));
-  check('search stays in the Philippines', !(await page.locator('#content').innerText()).includes('Germany'));
-  await page.reload();
-  await tab(page, 'Search');
-  check('saved place survives a reload, name shown as plain text', (await page.locator('.places strong').first().innerText()) === '<b>Fuel</b>');
+  await page.waitForFunction(() => /Nothing found/.test(document.querySelector('#content').textContent) || document.querySelector('.places'));
+  check('starting places stay in the Philippines', !(await page.locator('#content').innerText()).includes('Germany'));
+  await page.fill('#query', 'Petron Cabanatuan');
   await page.locator('.places button').first().click();
-  await page.getByRole('button', { name: 'Remove from saved' }).click();
-  await page.reload();
-  await tab(page, 'Search');
-  await page.waitForSelector('text=or tap the map');
-  check('saved place can be removed', true);
-  check('no script errors (search)', !page.errors.length, page.errors.join('; '));
+  await page.waitForSelector('.steps li');
+  check('live route from a chosen starting place', true);
+  check('no script errors (start)', !page.errors.length, page.errors.join('; '));
   await context.close();
 }
 
@@ -153,6 +145,7 @@ async function rideHome() {
   await page.getByRole('button', { name: 'Directions' }).click();
   await page.waitForSelector('.steps li', { timeout: 40000 });
   const text = await page.locator('.summary div').innerText();
+  check('arrival with plans is shown', /with 1 h of plans/.test(text));
   check('live ride home over 200 km', /\b(39|40|41)\d km/.test(text), text.replaceAll('\n', ', '));
   check('ride home has no expressway', highways.length === 3 && !highways.includes(true), `${highways.length} parts`);
   check('only one arrival in the directions', (await page.locator('.steps').innerText()).match(/arrived|destination/gi)?.length === 1);
@@ -249,10 +242,8 @@ async function problems() {
   await endsVisible(page, 'whole route visible on desktop');
   check('no sideways scrolling on desktop', await noOverflow(page));
   await page.screenshot({ path: '.shots/8-desktop-route.png' });
-  await page.getByRole('button', { name: 'Back' }).click();
-  await page.getByRole('button', { name: 'Back' }).click();
   await page.route('**/photon.komoot.io/**', (r) => r.abort());
-  await tab(page, 'Search');
+  await page.locator('.from').click();
   await page.fill('#query', 'Baguio');
   await page.waitForSelector('text=search service did not respond');
   check('unreachable search is explained', true);
@@ -260,7 +251,7 @@ async function problems() {
   await context.close();
 }
 
-const all = { rideAndItinerary, searchAndSave, rideHome, trip, problems };
+const all = { rideAndItinerary, startingPlace, rideHome, trip, problems };
 const chosen = process.argv.slice(2);
 await Promise.all(Object.entries(all).filter(([n]) => !chosen.length || chosen.includes(n)).map(([name, run]) =>
   run().catch((e) => check(`${name} finished`, false, e.message.split('\n').slice(0, 4).join(' ')))));

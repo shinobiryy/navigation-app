@@ -1,8 +1,9 @@
 // The admin panel: swipe right to open, password to enter, then edit the ride for everyone.
 import { h } from './dom';
 import { legKey } from './nav';
-import { DAYS, legs } from './plan';
-import type { Day, Stop } from './ride';
+import { cropPhoto, face } from './face';
+import { DAYS, PEOPLE, legs } from './plan';
+import type { Day, Person, Plan, Stop } from './ride';
 import { RoadError, buildLeg, type Leg } from './roads';
 import { FriendlyError, searchPlaces, type Place } from './services';
 import type { LngLat } from './nav';
@@ -18,12 +19,17 @@ export function setUpAdmin(app: App) {
   /** Kept in memory only, so closing the page signs out. The server checks it on every save. */
   let password = '';
   let draft: Day[] | null = null;
+  let people: Person[] = [];
+  /** Photos chosen but not saved yet, by person: JPEG data without its prefix. */
+  const newPhotos = new Map<string, string>();
+  let part: 'ride' | 'people' = 'ride';
   let base = 0;
   let changed = false;
   let saving = false;
   let status = '';
   let failed = false;
-  let openStop = '';
+  /** The open box: a stop, plan or person. */
+  let openBox = '';
   let finding: { id: string; results: Place[] | null; note: string } | null = null;
 
   /** Roads already worked out, so that a second try does not start over. */
@@ -40,6 +46,8 @@ export function setUpAdmin(app: App) {
   }
   function takeCurrent() {
     draft = structuredClone(DAYS);
+    people = structuredClone(PEOPLE);
+    newPhotos.clear();
     base = app.version();
     changed = false;
     finding = null;
@@ -51,7 +59,7 @@ export function setUpAdmin(app: App) {
   let swiped = false;
   const down = (e: PointerEvent) => {
     swiped = false;
-    from = e.isPrimary && !(e.target as Element).closest('input') ? { x: e.clientX, y: e.clientY, id: e.pointerId } : null;
+    from = e.isPrimary && !(e.target as Element).closest('input, textarea') ? { x: e.clientX, y: e.clientY, id: e.pointerId } : null;
   };
   const move = (e: PointerEvent) => {
     if (!from || e.pointerId !== from.id) return;
@@ -154,6 +162,15 @@ export function setUpAdmin(app: App) {
     });
     return h('label', {}, h('span', {}, label, hint && h('small', {}, ` ${hint}`)), input);
   }
+  function area(label: string, value: string, max: number, set: (v: string) => void, hint = '') {
+    const input = h('textarea', { maxlength: max, rows: 2 }) as HTMLTextAreaElement;
+    input.value = value;
+    input.addEventListener('input', () => {
+      set(input.value);
+      touch();
+    });
+    return h('label', {}, h('span', {}, label, hint && h('small', {}, ` ${hint}`)), input);
+  }
   /** Empty means "not set". Whole minutes only. */
   const minutes = (label: string, value: number | undefined, max: number, set: (v: number | undefined) => void, hint = '') =>
     field(label, 'number', value === undefined ? '' : String(value), (v) => set(v.trim() === '' ? undefined : Math.min(max, Math.max(0, Math.round(Number(v) || 0)))), { min: 0, max, step: 1, inputmode: 'numeric' }, hint);
@@ -161,23 +178,30 @@ export function setUpAdmin(app: App) {
   function renderEditor() {
     let number = 0;
     const total = allStops().length;
-    const wrap = h('fieldset', { style: 'border:0;margin:0;padding:0;min-width:0' },
+    const wrap = h('fieldset', { style: 'border:0;margin:0;padding:0;min-width:0' }, ...(part === 'people' ? peopleEditor() : [
       ...draft!.map((d, i) => h('section', { class: 'edit-day' },
         h('h1', {}, d.title || `Day ${i + 1}`),
         field('Name', 'text', d.title, (v) => (d.title = v), { maxlength: 40 }),
         h('div', { class: 'pair' },
           field('Date', 'date', d.date, (v) => (d.date = v)),
           field('Leaves at', 'time', d.depart, (v) => (d.depart = v.slice(0, 5)))),
-        ...d.stops.map((s) => stopEditor(d, i, s, ++number, total)),
+        ...d.stops.flatMap((s) => (++number > 1 ? [plansEditor(s), stopEditor(d, i, s, number, total)] : [stopEditor(d, i, s, number, total)])),
         h('div', { class: 'actions' },
           h('button', { type: 'button', onclick: () => addStop(d) }, 'Add stop'),
           draft!.length > 1 && h('button', { type: 'button', class: 'danger', onclick: () => {
             if (confirm(`Remove ${d.title || 'this day'} and its ${d.stops.length} stops?`)) edit(() => draft!.splice(i, 1));
           } }, 'Remove day')))),
-      draft!.length < 10 && h('div', { class: 'actions' }, h('button', { type: 'button', onclick: addDay }, 'Add day'))) as HTMLFieldSetElement;
+      draft!.length < 10 && h('div', { class: 'actions' }, h('button', { type: 'button', onclick: addDay }, 'Add day')),
+    ])) as HTMLFieldSetElement;
     wrap.disabled = saving;
     dialog.replaceChildren(
-      header('Edit the ride'),
+      header('Admin'),
+      h('div', { class: 'parts', role: 'group', 'aria-label': 'What to edit' }, ...([['ride', 'Ride and itinerary'], ['people', 'Attendees']] as const).map(([id, name]) =>
+        h('button', { type: 'button', 'aria-pressed': String(part === id), onclick: () => {
+          part = id;
+          render();
+          dialog.querySelector('.body')!.scrollTop = 0;
+        } }, name))),
       h('div', { class: 'body' }, wrap),
       h('footer', {},
         h('p', { class: 'status', role: 'status' }),
@@ -194,7 +218,7 @@ export function setUpAdmin(app: App) {
 
   function stopEditor(d: Day, dayIndex: number, s: Stop, number: number, total: number) {
     const title = h('span', {}, s.name || 'New stop');
-    const box = h('details', { open: openStop === s.id },
+    const box = h('details', { open: openBox === s.id },
       h('summary', {}, h('span', {}, String(number)), title),
       h('div', { class: 'fields' },
         field('Name', 'text', s.name, (v) => {
@@ -202,22 +226,113 @@ export function setUpAdmin(app: App) {
           title.textContent = v || 'New stop';
         }, { maxlength: 100 }),
         field('Description', 'text', s.detail, (v) => (s.detail = v), { maxlength: 300 }, '(shown in the itinerary)'),
+        area('Note', s.note ?? '', 500, (v) => (s.note = v || undefined), '(a short reminder for the riders)'),
         placePicker(s),
         h('div', { class: 'pair' },
           minutes('Minutes at this stop', s.stay, 2880, (v) => (s.stay = v ?? 0)),
-          number > 1 && minutes('Break minutes on the way', s.rest, 1440, (v) => (s.rest = v || undefined))),
-        number > 1 && minutes('Riding minutes to here', s.ride, 2880, (v) => (s.ride = v), '(empty = estimate)'),
+          number > 1 && minutes('Riding minutes to here', s.ride, 2880, (v) => (s.ride = v), '(empty = estimate)')),
         h('div', { class: 'actions' },
           h('button', { type: 'button', disabled: number === 1, onclick: () => shift(dayIndex, s, -1) }, 'Move up'),
           h('button', { type: 'button', disabled: number === total, onclick: () => shift(dayIndex, s, 1) }, 'Move down'),
           h('button', { type: 'button', class: 'danger', disabled: d.stops.length === 1, onclick: () => {
-            if (confirm(`Remove ${s.name || 'this stop'}?`)) edit(() => d.stops.splice(d.stops.indexOf(s), 1));
+            if (confirm(`Remove ${s.name || 'this stop'}${s.plans?.length ? ' and the plans on the way to it' : ''}?`)) edit(() => d.stops.splice(d.stops.indexOf(s), 1));
           } }, 'Remove'))));
-    box.addEventListener('toggle', () => {
-      if ((box as HTMLDetailsElement).open) openStop = s.id;
-      else if (openStop === s.id) openStop = '';
-    });
+    track(box, s.id);
     return box;
+  }
+
+  /** The trips and plans between the stop before and this one. */
+  function plansEditor(s: Stop) {
+    const plans = s.plans ?? [];
+    return h('div', { class: 'link' },
+      ...plans.map((p, i) => {
+        const key = `${s.id}/${i}`;
+        const title = h('span', {}, p.title || 'New plan');
+        const box = h('details', { open: openBox === key },
+          h('summary', {}, title),
+          h('div', { class: 'fields' },
+            field('Trip or plan', 'text', p.title, (v) => {
+              p.title = v;
+              title.textContent = v || 'New plan';
+            }, { maxlength: 100, placeholder: 'Lunch, side trip, photo stop…' }),
+            minutes('How long, in minutes', p.minutes, 2880, (v) => (p.minutes = v ?? 0)),
+            area('Description', p.text, 500, (v) => (p.text = v)),
+            h('div', { class: 'actions' }, h('button', { type: 'button', class: 'danger', onclick: () => {
+              if (confirm(`Remove ${p.title || 'this plan'}?`)) edit(() => {
+                plans.splice(i, 1);
+                openBox = '';
+              });
+            } }, 'Remove plan'))));
+        track(box, key);
+        return box;
+      }),
+      h('button', { type: 'button', disabled: plans.length >= 20, onclick: () => {
+        const p: Plan = { title: '', minutes: 30, text: '' };
+        openBox = `${s.id}/${plans.length}`;
+        edit(() => (s.plans = [...plans, p]));
+      } }, plans.length ? '+ Add another plan here' : '+ Add a trip or plan here'));
+  }
+
+  /** Remembers which box is open, so drawing the editor again keeps it open. */
+  function track(box: HTMLElement, key: string) {
+    box.addEventListener('toggle', () => {
+      if ((box as HTMLDetailsElement).open) openBox = key;
+      else if (openBox === key) openBox = '';
+    });
+  }
+
+  // ---------- Attendees ----------
+
+  const picture = (p: Person) => face(p, newPhotos.has(p.id) ? `data:image/jpeg;base64,${newPhotos.get(p.id)}` : undefined);
+
+  function peopleEditor(): HTMLElement[] {
+    return [
+      h('h1', {}, `Attendees (${people.length})`),
+      ...people.map((p) => {
+        const title = h('span', {}, p.name || 'New attendee');
+        const crop = h('div', {});
+        const file = h('input', { type: 'file', accept: 'image/*' }) as HTMLInputElement;
+        file.addEventListener('change', async () => {
+          const chosen = file.files?.[0];
+          file.value = '';
+          if (!chosen) return;
+          try {
+            crop.replaceChildren(await cropPhoto(chosen, (data) => edit(() => newPhotos.set(p.id, data))));
+          } catch {
+            say('That picture could not be opened. Try a JPEG or PNG.', true);
+          }
+        });
+        const box = h('details', { open: openBox === p.id },
+          h('summary', {}, picture(p), title),
+          h('div', { class: 'fields' },
+            field('Name', 'text', p.name, (v) => {
+              p.name = v;
+              title.textContent = v || 'New attendee';
+            }, { maxlength: 60, autocomplete: 'off' }),
+            picture(p),
+            h('label', {}, p.photo || newPhotos.has(p.id) ? 'Change photo' : 'Add photo', file),
+            crop,
+            h('div', { class: 'actions' },
+              (p.photo || newPhotos.has(p.id)) && h('button', { type: 'button', onclick: () => edit(() => {
+                delete p.photo;
+                newPhotos.delete(p.id);
+              }) }, 'Remove photo'),
+              h('button', { type: 'button', class: 'danger', onclick: () => {
+                if (confirm(`Remove ${p.name || 'this attendee'} from the ride?`)) edit(() => {
+                  people.splice(people.indexOf(p), 1);
+                  newPhotos.delete(p.id);
+                });
+              } }, 'Remove attendee'))));
+        track(box, p.id);
+        return box;
+      }),
+      h('div', { class: 'actions' }, h('button', { type: 'button', disabled: people.length >= 100, onclick: () => {
+        const p: Person = { id: `p-${crypto.randomUUID().slice(0, 13)}`, name: '' };
+        openBox = p.id;
+        edit(() => people.push(p));
+      } }, 'Add attendee')),
+      h('p', { class: 'note' }, 'Anyone with the link to this app can see the names and photos.'),
+    ];
   }
 
   /** Moves a stop one place, into the next day when it is at the edge of its own. */
@@ -243,7 +358,7 @@ export function setUpAdmin(app: App) {
   const blank = (): Stop => ({ id: `s-${crypto.randomUUID().slice(0, 13)}`, name: '', detail: '', pos: [NaN, NaN], stay: 30 });
   function addStop(d: Day) {
     const s = blank();
-    openStop = s.id;
+    openBox = s.id;
     edit(() => d.stops.push(s));
   }
   function addDay() {
@@ -251,7 +366,7 @@ export function setUpAdmin(app: App) {
     const next = new Date(`${before.date}T12:00:00Z`);
     if (!Number.isNaN(+next)) next.setUTCDate(next.getUTCDate() + 1);
     const s = blank();
-    openStop = s.id;
+    openBox = s.id;
     edit(() => draft!.push({ title: `Day ${draft!.length + 1}`, date: Number.isNaN(+next) ? before.date : next.toISOString().slice(0, 10), depart: '05:00', stops: [s] }));
   }
 
@@ -315,9 +430,11 @@ export function setUpAdmin(app: App) {
       if (d.stops.length > 30) return `${d.title}: a day can have at most 30 stops.`;
       for (const s of d.stops) {
         if (!s.name.trim()) return `${d.title}: give every stop a name.`;
+        if (s.plans?.some((p) => !p.title.trim())) return `Give every plan before ${s.name} a name.`;
         if (!Number.isFinite(s.pos[0])) return `${s.name}: search for its place and pick it from the list.`;
       }
     }
+    if (people.some((p) => !p.name.trim())) return 'Give every attendee a name.';
     return '';
   }
   const say = (text: string, bad = false) => {
@@ -347,7 +464,7 @@ export function setUpAdmin(app: App) {
           if (s.ride === was.ride) delete s.ride;
         }
         if (!i) {
-          delete s.rest;
+          delete s.plans;
           delete s.ride;
           continue;
         }
@@ -363,7 +480,17 @@ export function setUpAdmin(app: App) {
         next[s.id] = made.leg;
         built.set(road, made);
       }
-      const res = await post('/plan', { password, base, days: draft, legs: next });
+      let res: Awaited<ReturnType<typeof post>> = { status: 200 };
+      for (const p of people) {
+        const data = newPhotos.get(p.id);
+        if (!data) continue;
+        say(`Sending the photo of ${p.name}…`);
+        res = await post('/photo', { password, data });
+        if (res.status !== 200 || !res.id) break;
+        p.photo = res.id;
+        newPhotos.delete(p.id);
+      }
+      if (res.status === 200) res = await post('/plan', { password, base, days: draft, legs: next, people });
       saving = false;
       if (res.status === 200) {
         base = res.version ?? base + 1;

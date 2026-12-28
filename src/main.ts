@@ -8,12 +8,13 @@ import {
 } from './nav';
 import { FriendlyError, PHILIPPINES, findRoute, searchPlaces, type Place } from './services';
 import { icons, stepIcon } from './icons';
-import { loadDone, loadSaved, samePlace, storeDone, storeSaved } from './saved';
+import { loadDone, storeDone } from './saved';
 import type { Stop } from './ride';
-import { DAYS, STOPS, clockText, dateText, legShape, legTo, setPlan, timetable } from './plan';
+import { DAYS, PEOPLE, STOPS, clockText, dateText, legShape, legTo, planMinutes, setPlan, timetable } from './plan';
 import { h } from './dom';
 import { loadPlan, watchPlan, type Plan } from './sync';
 import { setUpAdmin } from './admin';
+import { face } from './face';
 
 setWorkerUrl(workerUrl);
 
@@ -26,7 +27,7 @@ const locateButton = $('locate');
 const message = $('message');
 
 const kept = loadPlan();
-if (kept) setPlan(kept.days, kept.legs);
+if (kept) setPlan(kept.days, kept.legs, kept.people);
 let planVersion = kept?.version ?? 0;
 
 type View = 'home' | 'place' | 'route' | 'nav';
@@ -35,7 +36,7 @@ let target: Place | null = null;
 /** null means "my location". */
 let start: Place | null = null;
 let pickingStart = false;
-type Tab = 'ride' | 'itinerary' | 'search';
+type Tab = 'ride' | 'itinerary' | 'people';
 let tab: Tab = 'ride';
 let done = loadDone();
 const nextStop = () => STOPS.find((s) => !done.includes(s.id)) ?? null;
@@ -47,7 +48,6 @@ let approach: Route | null = null;
 let approachNote = '';
 let route: Route | null = null;
 let routeError = '';
-let saved = loadSaved();
 let fix: Fix | null = null;
 let locationProblem = '';
 
@@ -185,12 +185,11 @@ new ResizeObserver(() => {
 }).observe(panel);
 
 map.on('click', (e) => {
-  // Only the search tab takes taps, so touching the ride map by accident does nothing.
-  if (!(view === 'home' && (tab === 'search' || pickingStart)) && !(view === 'place' && !stopFor(target))) return;
+  // The map takes taps only while choosing a starting place.
+  if (!pickingStart) return;
   const { lng, lat } = e.lngLat.wrap();
   const place = { name: 'Dropped pin', detail: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, pos: [lng, lat] as LngLat };
-  if (pickingStart) chooseStart(place);
-  else openPlace(place, false);
+  chooseStart(place);
 });
 
 // ---------- Location ----------
@@ -240,7 +239,7 @@ async function loadApproach() {
     approachNote = explain(e);
   }
   if (view === 'home') {
-    const wasRide = tab !== 'search' && !pickingStart;
+    const wasRide = tab !== 'people' && !pickingStart;
     if (wasRide) {
       const at = content.scrollTop;
       renderHome();
@@ -277,15 +276,9 @@ query.addEventListener('input', () => {
   if (query.value.trim().length < 2) return renderHome();
   searchTimer = window.setTimeout(runSearch, 350);
 });
-query.addEventListener('focus', () => {
-  if (view === 'place') {
-    query.select();
-    showHome();
-  }
-});
 $('search').addEventListener('submit', (e) => {
   e.preventDefault();
-  if (results.length) pick(results[0]);
+  if (results.length) chooseStart(results[0]);
   else if (query.value.trim().length >= 2) {
     clearTimeout(searchTimer);
     runSearch();
@@ -308,11 +301,9 @@ async function runSearch() {
   }
 }
 
-const pick = (place: Place) => (pickingStart ? chooseStart(place) : openPlace(place));
-
 function placeList(places: Place[]) {
   return h('ul', { class: 'places' }, ...places.map((p) =>
-    h('li', {}, h('button', { type: 'button', onclick: () => pick(p) },
+    h('li', {}, h('button', { type: 'button', onclick: () => chooseStart(p) },
       h('strong', {}, p.name),
       p.detail && h('span', {}, p.detail),
       fix && h('em', {}, formatDistance(Math.max(10, metres(fix.pos, p.pos)))),
@@ -325,9 +316,7 @@ function placeList(places: Place[]) {
 function setView(next: View) {
   view = next;
   document.body.dataset.view = next;
-  const searching = next === 'home' && (tab === 'search' || pickingStart);
-  $('search').hidden = !searching && !(next === 'place' && !stopFor(target));
-  backButton.hidden = next === 'home' && !pickingStart;
+  $('search').hidden = !(next === 'home' && pickingStart);
   $('tabs').hidden = next !== 'home' || pickingStart;
   for (const b of $('tabs').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
   drawPlan();
@@ -348,7 +337,6 @@ function showHome() {
     showMarker(pin, null);
   }
   setView('home');
-  query.placeholder = pickingStart ? 'Choose a starting place' : 'Search in the Philippines';
   renderHome();
 }
 
@@ -357,7 +345,7 @@ for (const b of $('tabs').querySelectorAll('button')) {
     tab = b.dataset.tab as Tab;
     query.value = '';
     showHome();
-    if (tab !== 'search') fitDay();
+    fitDay();
   });
 }
 
@@ -398,7 +386,8 @@ function renderRide() {
       badge.style.background = dayColor(day);
       return h('li', {}, h('button', { type: 'button', class: isDone ? 'done' : null, onclick: () => openStop(stop) },
         badge,
-        h('span', {}, h('strong', {}, stop.name), h('small', {}, leg ? legText(leg.km, seconds) : approach ? `${legText(approach.km, approach.seconds)} from you` : 'From your location')),
+        h('span', {}, h('strong', {}, stop.name), h('small', {}, (leg ? legText(leg.km, seconds) : approach ? `${legText(approach.km, approach.seconds)} from you` : 'From your location') + (planMinutes(stop) ? `, plus ${formatDuration(planMinutes(stop) * 60)} of plans` : '')),
+          stop.note && h('small', { class: 'memo' }, stop.note)),
         h('em', {}, clockText(arrive).replace(/ \(.*/, '')),
       ));
     })),
@@ -415,19 +404,21 @@ function renderItinerary() {
     ...DAYS.map((d, i) => {
       const { rows, km, ride, end } = timetable(d);
       const from = i ? DAYS[i - 1].stops.at(-1)! : null;
-      const row = (time: string, name: string, detail: string, extra: string) =>
-        h('li', {}, h('time', {}, time), h('div', {}, h('strong', {}, name), h('small', {}, detail), extra && h('small', { class: 'extra' }, extra)));
+      const row = (time: string, name: string, detail: string, extra: string, memo = '') =>
+        h('li', {}, h('time', {}, time), h('div', {}, h('strong', {}, name), detail && h('small', {}, detail), memo && h('small', { class: 'memo' }, memo), extra && h('small', { class: 'extra' }, extra)));
       const travel = (text: string) => h('li', { class: 'travel' }, h('span', {}), h('div', {}, text));
       const list: HTMLElement[] = [];
       if (from) list.push(row(clockText(timeOf(d.depart)), from.name, from.detail, 'Leave'));
       for (const r of rows) {
-        const rest = r.stop.rest ? `, plus ${formatDuration(r.stop.rest * 60)} of breaks` : '';
-        if (r.leg) list.push(travel(`Ride ${legText(r.leg.km, r.seconds)}${rest}`));
+        if (r.leg) list.push(travel(`Ride ${legText(r.leg.km, r.seconds)}`));
         else list.push(travel(approach
           ? `From your location: ${legText(approach.km, approach.seconds)}. Leave by ${clockText(r.leave - approach.seconds / 60)}.`
           : approachNote || 'From your own location. Turn on location to see your ride there.'));
+        for (const p of r.stop.plans ?? []) {
+          list.push(h('li', { class: 'between' }, h('span', {}, `+${formatDuration(p.minutes * 60)}`), h('div', {}, h('strong', {}, p.title), p.text && h('small', {}, p.text))));
+        }
         list.push(row(clockText(r.arrive), r.stop.name, r.stop.detail,
-          !r.leg ? 'Meet here, then leave together' : r === rows.at(-1) ? `${d.title} ends here` : r.stop.stay ? `Stop for ${formatDuration(r.stop.stay * 60)}, leave ${clockText(r.leave)}` : 'Ride on'));
+          !r.leg ? 'Meet here, then leave together' : r === rows.at(-1) ? `${d.title} ends here` : r.stop.stay ? `Stop for ${formatDuration(r.stop.stay * 60)}, leave ${clockText(r.leave)}` : 'Ride on', r.stop.note));
       }
       return h('section', { class: 'day' },
         h('h1', {}, `${d.title}: ${dateText(d.date, 'long')}`),
@@ -438,6 +429,16 @@ function renderItinerary() {
 }
 const timeOf = (text: string) => Number(text.slice(0, 2)) * 60 + Number(text.slice(3));
 
+function renderPeople() {
+  content.replaceChildren(
+    h('h1', {}, 'Attendees'),
+    PEOPLE.length
+      ? h('p', { class: 'detail' }, `${PEOPLE.length} on this ride`)
+      : h('p', { class: 'note' }, 'Nobody has been added yet.'),
+    h('ul', { class: 'people' }, ...PEOPLE.map((p) => h('li', {}, face(p), h('span', {}, p.name)))),
+  );
+}
+
 function setDone(next: string[]) {
   done = next;
   if (!storeDone(done)) say('This browser is blocking storage, so visited stops will be forgotten when you close the page.');
@@ -447,21 +448,18 @@ function renderHome() {
   results = [];
   if (!pickingStart && tab === 'ride') return renderRide();
   if (!pickingStart && tab === 'itinerary') return renderItinerary();
+  if (!pickingStart) return renderPeople();
   content.replaceChildren(
-    ...(pickingStart ? [h('button', { type: 'button', class: 'wide-link', onclick: () => chooseStart(null) }, 'Use my location')] : []),
-    saved.length
-      ? h('div', {}, h('h2', {}, 'Saved places'), placeList(saved))
-      : h('p', { class: 'note' }, 'Search for a fuel station, food or any place in the Philippines, or tap the map.'),
+    h('button', { type: 'button', class: 'wide-link', onclick: () => chooseStart(null) }, 'Use my location'),
+    h('p', { class: 'note' }, 'Search for a place in the Philippines, or tap the map.'),
   );
 }
 
 backButton.append(icons.back());
 backButton.addEventListener('click', () => {
   query.value = '';
-  if (pickingStart) {
-    pickingStart = false;
-    openRoute();
-  } else showHome();
+  pickingStart = false;
+  openRoute();
 });
 
 function openPlace(place: Place, move = true) {
@@ -470,76 +468,34 @@ function openPlace(place: Place, move = true) {
   query.blur();
   target = place;
   start = null;
-  query.value = place.name;
   setView('place');
-  showMarker(pin, stopFor(place) ? null : place.pos);
+  showMarker(pin, null);
   renderPlace();
   if (move) goTo(place.pos);
 }
 
 function renderPlace() {
-  const place = target!;
-  const known = saved.find((s) => samePlace(s, place));
-  const stop = stopFor(place);
-  if (stop) {
-    const isDone = done.includes(stop.id);
-    const info = timetable(DAYS[dayOf(stop)]).rows.find((r) => r.stop === stop)!;
-    content.replaceChildren(
-      h('div', { class: 'ends' },
-        h('button', { type: 'button', class: 'round', 'aria-label': 'Back', onclick: () => {
-          showHome();
-          fitDay();
-        } }, icons.back()),
-        h('div', {}, h('h1', {}, stop.name))),
-      h('p', { class: 'detail' }, stop.detail),
-      h('p', { class: 'detail' }, `${DAYS[dayOf(stop)].title}, stop ${info.number}, about ${clockText(info.arrive)}`),
-      h('div', { class: 'actions' },
-        h('button', { type: 'button', class: 'primary', onclick: () => goToStop(stop) }, 'Directions'),
-        h('button', { type: 'button', onclick: () => {
-          setDone(isDone ? done.filter((d) => d !== stop.id) : [...done, stop.id]);
-          renderPlace();
-          drawPlan();
-        } }, isDone ? 'Mark as not visited' : 'Mark as visited')));
-    return;
-  }
+  const stop = stopFor(target)!;
+  const isDone = done.includes(stop.id);
+  const info = timetable(DAYS[dayOf(stop)]).rows.find((r) => r.stop === stop)!;
   content.replaceChildren(
-    h('h1', {}, known?.name ?? place.name),
-    h('p', { class: 'detail' }, place.detail),
+    h('div', { class: 'ends' },
+      h('button', { type: 'button', class: 'round', 'aria-label': 'Back', onclick: () => {
+        showHome();
+        fitDay();
+      } }, icons.back()),
+      h('div', {}, h('h1', {}, stop.name))),
+    h('p', { class: 'detail' }, stop.detail),
+    stop.note ? h('p', { class: 'memo' }, stop.note) : '',
+    h('p', { class: 'detail' }, `${DAYS[dayOf(stop)].title}, stop ${info.number}, about ${clockText(info.arrive)}`),
+    ...(stop.plans ?? []).map((p) => h('p', { class: 'detail' }, `On the way: ${p.title}, ${formatDuration(p.minutes * 60)}`)),
     h('div', { class: 'actions' },
-      h('button', { type: 'button', class: 'primary', onclick: openRoute }, 'Directions'),
-      known
-        ? h('button', { type: 'button', onclick: () => updateSaved(saved.filter((s) => s !== known)) }, 'Remove from saved')
-        : h('button', { type: 'button', onclick: renderSaveForm }, 'Save'),
-    ),
-  );
-}
-
-function renderSaveForm() {
-  const place = target!;
-  const input = h('input', { id: 'save-name', type: 'text', maxlength: 60, autocomplete: 'off' }) as HTMLInputElement;
-  input.value = place.name === 'Dropped pin' ? '' : place.name;
-  input.placeholder = 'Home, School…';
-  const form = h('form', { class: 'save' },
-    h('label', { for: 'save-name' }, 'Name this place'),
-    input,
-    h('div', { class: 'actions' },
-      h('button', { type: 'submit', class: 'primary' }, 'Save place'),
-      h('button', { type: 'button', onclick: renderPlace }, 'Cancel'),
-    ),
-  );
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    updateSaved([...saved, { ...place, name: input.value.trim() || place.name }]);
-  });
-  content.replaceChildren(form);
-  input.focus();
-  input.select();
-}
-
-function updateSaved(next: Place[]) {
-  if (storeSaved(next)) saved = next;
-  else say('This browser is blocking storage, so the place was not saved.');
-  renderPlace();
+      h('button', { type: 'button', class: 'primary', onclick: () => goToStop(stop) }, 'Directions'),
+      h('button', { type: 'button', onclick: () => {
+        setDone(isDone ? done.filter((d) => d !== stop.id) : [...done, stop.id]);
+        renderPlace();
+        drawPlan();
+      } }, isDone ? 'Mark as not visited' : 'Mark as visited')));
 }
 
 // ---------- Route ----------
@@ -597,6 +553,13 @@ function pickStart() {
   query.focus();
 }
 
+const arriveAt = (seconds: number) => new Date(Date.now() + seconds * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+/** The arrival time if the group does everything planned on the way to this stop. */
+function plannedLine(seconds: number) {
+  const extra = planMinutes(stopFor(target)) * 60;
+  return extra ? h('span', { class: 'planned' }, `${arriveAt(seconds + extra)} with ${formatDuration(extra)} of plans`) : null;
+}
+
 function renderRoute() {
   const waiting = start || fix ? 'Finding a route…' : 'Looking for your location…';
   content.replaceChildren(
@@ -609,7 +572,7 @@ function renderRoute() {
     ),
     route
       ? h('div', { class: 'summary' },
-          h('div', {}, h('strong', {}, formatDuration(route.seconds)), h('span', {}, `${formatDistance(Math.max(10, route.km * 1000))}, no expressways`)),
+          h('div', {}, h('strong', {}, formatDuration(route.seconds)), h('span', {}, `${formatDistance(Math.max(10, route.km * 1000))}, no expressways`), plannedLine(route.seconds)),
           !start && h('button', { type: 'button', class: 'primary', onclick: startNavigation }, 'Start'),
         )
       : h('p', { class: 'note' }, routeError || waiting),
@@ -731,10 +694,9 @@ function renderProgress() {
   $('turn-icon').replaceChildren(stepIcon(p.step.type));
   $('turn-distance').textContent = formatDistance(p.metresToStep);
   $('turn-text').textContent = p.step.text;
-  const eta = new Date(Date.now() + p.secondsLeft * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   content.replaceChildren(
     h('div', { class: 'summary' },
-      h('div', {}, h('strong', {}, formatDuration(p.secondsLeft)), h('span', {}, `${formatDistance(Math.max(10, p.metresLeft))}, arrive ${eta}`)),
+      h('div', {}, h('strong', {}, formatDuration(p.secondsLeft)), h('span', {}, `${formatDistance(Math.max(10, p.metresLeft))}, arrive ${arriveAt(p.secondsLeft)}`), plannedLine(p.secondsLeft)),
       h('button', { type: 'button', class: 'stop', onclick: stopNavigation }, 'End'),
     ),
   );
@@ -789,7 +751,7 @@ function applyPlan(plan: Plan) {
   const wasNext = !!stop && stop === nextStop();
   const firstPos = STOPS[0].pos.join();
   for (const m of stopMarkers) m.remove();
-  setPlan(plan.days, plan.legs);
+  setPlan(plan.days, plan.legs, plan.people);
   stopMarkers = makeMarkers();
   day = Math.min(day, DAYS.length - 1);
   if (STOPS[0].pos.join() !== firstPos) {
@@ -817,12 +779,13 @@ function applyPlan(plan: Plan) {
       if (moved) openRoute();
       else renderRoute();
     } else if (view === 'place') openPlace(target, moved);
-  } else if (view === 'home' && !pickingStart && tab !== 'search') {
+  } else if (view === 'home' && !pickingStart) {
     const at = content.scrollTop;
     renderHome();
     content.scrollTop = at;
     if (tab === 'ride') fitDay();
   }
+  if (view === 'nav') return;
   drawPlan();
   say('The ride plan was updated.');
 }

@@ -81,7 +81,7 @@ try {
   await a.locator('#admin input').fill(PASSWORD);
   await a.getByRole('button', { name: 'Open', exact: true }).click();
   await a.waitForSelector('.edit-day');
-  check('the right password opens the editor', (await a.locator('.edit-day').count()) === 2 && (await a.locator('#admin details').count()) === 11);
+  check('the right password opens the editor', (await a.locator('.edit-day').count()) === 2 && (await a.locator('.edit-day > details').count()) === 11);
 
   // The rider starts riding to the first stop.
   await r.waitForSelector('text=from you');
@@ -134,6 +134,64 @@ try {
   await saved(a);
   await r.waitForFunction(() => { const t = document.querySelector('#content').textContent; return t.indexOf('Mangili') < t.indexOf('Malico Viewpoint'); });
   check('swapped stops change order live', true);
+
+  // A trip between two stops, and a note. The rider's arrival times must move by exactly its length.
+  await r.locator('#tabs').getByRole('button', { name: 'Ride' }).click();
+  const times = () => r.locator('.stops em').allInnerTexts();
+  const mins = (t) => { const [, h, m, p] = t.match(/(\d+):(\d+) (.)M/); return (h % 12) * 60 + +m + (p === 'P' ? 720 : 0); };
+  const old = await times();
+  await a.getByRole('button', { name: '+ Add a trip or plan here' }).nth(3).click();
+  const box = a.locator('#admin .link details[open]');
+  await box.getByLabel('Trip or plan').fill('Lunch');
+  await box.getByLabel('How long, in minutes').fill('45');
+  await box.getByLabel('Description').fill('Bulalo by the road');
+  await a.screenshot({ path: '.shots/11-admin-plan.png' });
+  await a.locator('#admin .edit-day > details').nth(4).locator('summary').click();
+  await a.locator('#admin .edit-day > details').nth(4).getByLabel('Note').fill('Fill up here, no fuel until Atok');
+  await a.getByRole('button', { name: 'Save for everyone' }).click();
+  await saved(a);
+  await r.waitForFunction(() => document.querySelector('#content').textContent.includes('Fill up here'));
+  const now = await times();
+  check('a plan between stops moves later arrival times only', now.slice(0, 4).join() === old.slice(0, 4).join() && now.slice(4).every((t, i) => mins(t) - mins(old[i + 4]) === 45), `${old[4]} -> ${now[4]}`);
+  await r.screenshot({ path: '.shots/12-ride-note.png' });
+  await r.locator('#tabs').getByRole('button', { name: 'Itinerary' }).click();
+  plan = await r.locator('#content').innerText();
+  check('the itinerary shows the plan and the note', /\+45 min\s+Lunch\s+Bulalo by the road/.test(plan) && plan.includes('no fuel until Atok'));
+
+  // Attendees, with a photo: a wide picture, so it has to be cropped.
+  await r.locator('#tabs').getByRole('button', { name: 'Attendees' }).click();
+  await a.locator('#admin .parts').getByRole('button', { name: 'Attendees' }).click();
+  for (const name of ['Juan Dela Cruz', 'Maria']) {
+    await a.getByRole('button', { name: 'Add attendee' }).click();
+    await a.locator('#admin details[open]').getByLabel('Name').fill(name);
+  }
+  const picture = Buffer.from(await a.evaluate(() => {
+    const c = document.createElement('canvas');
+    c.width = 1200; c.height = 800;
+    const g = c.getContext('2d');
+    g.fillStyle = '#7aa'; g.fillRect(0, 0, 1200, 800);
+    g.fillStyle = '#fc9'; g.beginPath(); g.arc(600, 400, 220, 0, 7); g.fill();
+    return c.toDataURL('image/png').split(',')[1];
+  }), 'base64');
+  await a.locator('#admin summary').first().click();
+  await a.locator('#admin input[type=file]').first().setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: picture });
+  await a.waitForSelector('#admin canvas');
+  await a.locator('#admin canvas').scrollIntoViewIfNeeded();
+  await a.screenshot({ path: '.shots/13-admin-photo.png' });
+  await a.getByRole('button', { name: 'Use this photo' }).click();
+  await a.getByRole('button', { name: 'Save for everyone' }).click();
+  await saved(a);
+  await r.waitForFunction(() => { const i = document.querySelector('.people img'); return i?.complete && i.naturalWidth === 320; });
+  check('attendees and photos appear live', (await r.locator('.people li').allInnerTexts()).map((t) => t.split('\n').at(-1)).join() === 'Juan Dela Cruz,Maria');
+  await r.screenshot({ path: '.shots/14-attendees.png' });
+  const src = await r.locator('.people img').getAttribute('src');
+  a.locator('#admin details[open]').getByRole('button', { name: 'Remove attendee' }).click();
+  await a.waitForFunction(() => document.querySelectorAll('#admin details').length === 1);
+  await a.getByRole('button', { name: 'Save for everyone' }).click();
+  await saved(a);
+  await r.waitForFunction(() => document.querySelectorAll('.people li').length === 1);
+  check('a removed attendee disappears, and so does the photo', (await fetch(src)).status === 404);
+  check('a photo needs the password and must be a JPEG', (await send('/photo', { data: 'x' })).status === 401 && (await send('/photo', { password: PASSWORD, data: btoa('<svg>'.repeat(50)) })).status === 400);
 
   // Two admins at once.
   const legs = JSON.parse(readFileSync('src/ride-routes.json', 'utf8'));

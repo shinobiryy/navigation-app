@@ -1,11 +1,12 @@
 // Keeps this phone's ride plan the same as everyone else's.
-import type { Day } from './ride';
+import type { Day, Person } from './ride';
 import type { Leg } from './roads';
 
 export interface Plan {
   version: number;
   days: Day[];
   legs: Record<string, Leg>;
+  people?: Person[];
 }
 
 export const SYNC_URL: string = (import.meta.env.VITE_SYNC_URL ?? '').replace(/\/$/, '');
@@ -68,7 +69,7 @@ export function watchPlan(onPlan: (plan: Plan) => void, onState: (connected: boo
   window.addEventListener('online', connect);
 }
 
-export async function post(path: '/login' | '/plan', body: object): Promise<{ status: number; version?: number }> {
+export async function post(path: '/login' | '/plan' | '/photo', body: object): Promise<{ status: number; version?: number; id?: string }> {
   try {
     const res = await fetch(SYNC_URL + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
@@ -78,3 +79,5 @@ export async function post(path: '/login' | '/plan', body: object): Promise<{ st
     return { status: 0 };
   }
 }
+
+export const photoUrl = (id: string) => `${SYNC_URL}/photo/${id}`;

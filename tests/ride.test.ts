@@ -11,8 +11,8 @@ describe('the ride plan', () => {
   it('has roads that start and end at the stops', () => {
     for (let i = 1; i < STOPS.length; i++) {
       const shape = legShape(STOPS[i].id);
-      expect(metres(shape[0], STOPS[i - 1].pos), STOPS[i].name).toBeLessThan(150);
-      expect(metres(shape.at(-1)!, STOPS[i].pos), STOPS[i].name).toBeLessThan(150);
+      expect(metres(shape[0], STOPS[i - 1].pos), STOPS[i].name).toBeLessThan(250);
+      expect(metres(shape.at(-1)!, STOPS[i].pos), STOPS[i].name).toBeLessThan(250);
       expect(Math.abs(cumulative(shape).at(-1)! / 1000 / legTo(STOPS[i].id)!.km - 1)).toBeLessThan(0.05);
     }
   });

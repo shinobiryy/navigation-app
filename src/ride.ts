@@ -2,6 +2,20 @@
 // After changing this file, run "npm run ride" to work out the roads again. Positions are [longitude, latitude].
 import type { LngLat } from './nav';
 
+/** Something the group does between two stops: a side trip, a meal, a break. */
+export interface Plan {
+  title: string;
+  minutes: number;
+  text: string;
+}
+
+/** Someone on the ride. The photo is an id on the plan server. */
+export interface Person {
+  id: string;
+  name: string;
+  photo?: string;
+}
+
 export interface Stop {
   id: string;
   name: string;
@@ -11,8 +25,10 @@ export interface Stop {
   stay: number;
   /** Points the road to this stop must pass, in order. Needed when the leg is over 200 km or must use one road. */
   via?: LngLat[];
-  /** Minutes of rest added on the way to this stop. */
-  rest?: number;
+  /** Done on the way to this stop, in order. Their minutes are added before arriving. */
+  plans?: Plan[];
+  /** A short reminder for the riders. */
+  note?: string;
   /** Riding minutes to this stop, typed in by the admin in place of the estimate. */
   ride?: number;
 }
@@ -46,9 +62,9 @@ export const DAYS: Day[] = [
     date: '2027-01-16',
     depart: '05:00',
     stops: [
-      { id: 'mount-polis', name: 'Mount Polis', detail: 'Banaue to Bontoc road, on the Ifugao and Mountain Province border', pos: [121.0269302, 16.9659875], stay: 30 },
+      { id: 'mt-olis', name: 'Mt. Olis View Point', detail: 'Paoay, Atok, Benguet', pos: [120.7527437, 16.629845], stay: 30 },
       { id: 'sagada', name: 'Sagada', detail: 'Sagada, Mountain Province', pos: [120.9005584, 17.0844848], stay: 60 },
-      { id: 'technohub', name: 'UP Ayala Technohub', detail: 'Commonwealth Avenue, Quezon City', pos: [121.057363, 14.6579507], stay: 0, rest: 60, via: [[121.232784, 16.540508], [121.010345, 15.884521]] },
+      { id: 'technohub', name: 'UP Ayala Technohub', detail: 'Commonwealth Avenue, Quezon City', pos: [121.057363, 14.6579507], stay: 0, plans: [{ title: 'Breaks', minutes: 60, text: 'Fuel, food and rest on the way home' }], via: [[121.232784, 16.540508], [121.010345, 15.884521]] },
     ],
   },
 ];

@@ -1,16 +1,18 @@
 // Turns the ride plan into a timetable: no DOM or network, so it can be unit tested.
 import { decodeShape, type LngLat } from './nav';
-import { DAYS as FIRST_DAYS, type Day, type Stop } from './ride';
+import { DAYS as FIRST_DAYS, type Day, type Person, type Stop } from './ride';
 import type { Leg } from './roads';
 import saved from './ride-routes.json';
 
 export let DAYS: Day[] = FIRST_DAYS;
 export let STOPS: Stop[] = DAYS.flatMap((d) => d.stops);
 export let legs = saved as Record<string, Leg | undefined>;
+export let PEOPLE: Person[] = [];
 const shapes = new Map<string, LngLat[]>();
 
 /** Replaces the whole plan. Everything that imports DAYS, STOPS or legs sees the new one. */
-export function setPlan(days: Day[], nextLegs: Record<string, Leg | undefined>) {
+export function setPlan(days: Day[], nextLegs: Record<string, Leg | undefined>, people: Person[] = []) {
+  PEOPLE = people;
   DAYS = days;
   STOPS = days.flatMap((d) => d.stops);
   legs = nextLegs;
@@ -23,6 +25,9 @@ export function legShape(id: string): LngLat[] {
   if (!shapes.has(id)) shapes.set(id, legs[id] ? decodeShape(legs[id]!.shape) : []);
   return shapes.get(id)!;
 }
+
+/** Minutes of plans between the stop before and this one. */
+export const planMinutes = (stop: Stop | null) => (stop?.plans ?? []).reduce((n, p) => n + p.minutes, 0);
 
 export interface Row {
   stop: Stop;
@@ -46,7 +51,7 @@ export function timetable(day: Day): { rows: Row[]; km: number; ride: number; en
     if (leg) {
       km += leg.km;
       ride += seconds;
-      clock += seconds / 60 + (stop.rest ?? 0);
+      clock += seconds / 60 + planMinutes(stop);
     }
     const arrive = clock;
     clock += stop.stay;
