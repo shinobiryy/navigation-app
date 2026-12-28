@@ -187,6 +187,7 @@ export function setUpAdmin(app: App) {
         h('div', { class: 'pair' },
           field('Date', 'date', d.date, (v) => (d.date = v)),
           field('Leaves at', 'time', d.depart, (v) => (d.depart = v.slice(0, 5)))),
+        h('p', { class: 'note' }, i ? 'Leaving the last stop of the day before.' : 'Each rider leaves their own location at this time. Their ride to the first stop is added.'),
         i === 0 && h('p', { class: 'note' }, 'Hold a stop and drag it to change the order.'),
         ...d.stops.flatMap((s) => (++number > 1 ? [plansEditor(s), stopEditor(d, s, number)] : [stopEditor(d, s, number)])),
         h('div', { class: 'actions' },

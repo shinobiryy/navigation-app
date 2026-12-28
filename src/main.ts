@@ -13,9 +13,9 @@ import {
 } from './nav';
 import { FriendlyError, PHILIPPINES, findRoute, searchPlaces, type Place } from './services';
 import { icons, stepIcon } from './icons';
-import { loadDone, storeDone } from './saved';
-import type { Stop } from './ride';
-import { DAYS, PEOPLE, STOPS, clockText, dateText, legShape, legTo, planMinutes, setPlan, timetable, type Row } from './plan';
+import { loadDone, loadLead, storeDone, storeLead } from './saved';
+import type { Day, Stop } from './ride';
+import { DAYS, PEOPLE, STOPS, clockText, dateText, legShape, legTo, planMinutes, hasLeft, minutesInto, setPlan, timetable as planTimes, type Lead, type Row } from './plan';
 import { h } from './dom';
 import { loadPlan, watchPlan, type Plan } from './sync';
 import { setUpAdmin } from './admin';
@@ -52,6 +52,12 @@ const stopFor = (place: Place | null) => STOPS.find((s) => s.id === place?.id) ?
 /** The road from the rider to the first stop, drawn before the ride starts. */
 let approach: Route | null = null;
 let approachNote = '';
+const leadKey = () => `${DAYS[0].date} ${STOPS[0].pos.join()}`;
+/** How long that road takes. Every time on day 1 depends on it, so without it they are not shown. */
+let lead: Lead | null = loadLead(leadKey());
+const timetable = (d: Day) => planTimes(d, d === DAYS[0] ? lead : null);
+const timesKnown = (d: Day) => d !== DAYS[0] || !!lead;
+const timeAt = (d: Day, minutes: number, text = clockText) => (timesKnown(d) ? text(minutes) : '–');
 let route: Route | null = null;
 let routeError = '';
 let fix: Fix | null = null;
@@ -289,7 +295,7 @@ function watchLocation() {
       locationProblem = '';
       if (view === 'nav') return follow();
       showMarker(me, fix.pos);
-      if (first) loadApproach();
+      followStart();
       if (first && view === 'route' && !start && !route) loadRoute();
     },
     (e) => {
@@ -305,29 +311,54 @@ function watchLocation() {
 }
 
 let approachAbort = new AbortController();
+/** Where and when the road to the first stop was last asked for. */
+let asked: { pos: LngLat; at: number } | null = null;
+/** Before leaving, times count from "Leaves at". After it, from now, until the first stop is reached. */
+function setLead(km: number, seconds: number) {
+  lead = { km, seconds, ...(hasLeft(DAYS[0], Date.now()) ? { leave: minutesInto(DAYS[0], Date.now()) } : {}) };
+  storeLead(leadKey(), lead);
+}
+/** Draws the times again where they are on screen, keeping the reader's place. */
+function refreshTimes() {
+  if (pull?.active) return;
+  const at = content.scrollTop;
+  if (view === 'home' && !pickingStart && tab !== 'people') renderHome();
+  else if (view === 'place') renderPlace();
+  else return;
+  content.scrollTop = at;
+}
+/** Keeps the start of the ride at the rider's live location. */
+function followStart() {
+  if (!fix || view === 'nav' || (done.length && hasLeft(DAYS[0], Date.now()))) return;
+  const wait = asked ? Date.now() - asked.at : Infinity;
+  if (!asked || (wait > 60_000 && (approachNote || metres(asked.pos, fix.pos) > 300))) loadApproach();
+}
+setInterval(() => {
+  if (lead && fix && view !== 'nav' && !done.length && hasLeft(DAYS[0], Date.now())) {
+    setLead(lead.km, lead.seconds);
+    refreshTimes();
+  }
+  followStart();
+}, 60_000);
 async function loadApproach() {
   const first = STOPS[0];
   approachAbort.abort();
   const { signal } = (approachAbort = new AbortController());
-  if (!fix || done.length) return;
+  if (!fix || (done.length && hasLeft(DAYS[0], Date.now()))) return;
+  const fresh = !approach;
+  asked = { pos: fix.pos, at: Date.now() };
   try {
     const found = await findRoute(fix.pos, first.pos, [], 1, signal);
     if (signal.aborted) return;
     approach = found;
     approachNote = '';
+    setLead(found.km, found.seconds);
   } catch (e) {
     if (signal.aborted) return;
     approachNote = explain(e);
   }
-  if (view === 'home') {
-    const wasRide = tab !== 'people' && !pickingStart;
-    if (wasRide) {
-      const at = content.scrollTop;
-      renderHome();
-      content.scrollTop = at;
-      if (day === 0 && approach) fitDay();
-    }
-  }
+  refreshTimes();
+  if (fresh && approach && canFold() && tab !== 'people' && day === 0 && !mapMoved) fitDay();
   drawPlan();
 }
 
@@ -459,10 +490,10 @@ const legText = (km: number, seconds: number) => `${Math.round(km)} km, ${format
 const stayText = (stop: Stop) => (stop.stay ? `Stay ${formatDuration(stop.stay * 60)}` : '');
 const shortClock = (minutes: number) => clockText(minutes).replace(/ \(.*/, '');
 function stayChip(r: Row, last: boolean) {
-  return r.stop.stay > 0 && h('small', { class: 'stay' }, icons.clock(), stayText(r.stop) + (last ? '' : `, leave ${shortClock(r.leave)}`));
+  return r.stop.stay > 0 && h('small', { class: 'stay' }, icons.clock(), stayText(r.stop) + (last || (!lead && STOPS.indexOf(r.stop) < DAYS[0].stops.length) ? '' : `, leave ${shortClock(r.leave)}`));
 }
-const daySummary = (km: number, ride: number, end: number) => h('dl', { class: 'facts' },
-  ...[['Distance', `${Math.round(km)} km`], ['Riding', formatDuration(Math.round(ride / 300) * 300)], ['Ends about', shortClock(end)]]
+const daySummary = (d: Day, km: number, ride: number, end: number) => h('dl', { class: 'facts' },
+  ...[['Distance', `${Math.round(km)} km`], ['Riding', formatDuration(Math.round(ride / 300) * 300)], ['Ends about', timeAt(d, end, shortClock)]]
     .map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value))));
 /** Gives an element the colour of a day, for its badges and road. */
 function inDayColor<T extends HTMLElement>(element: T, i: number): T {
@@ -470,6 +501,7 @@ function inDayColor<T extends HTMLElement>(element: T, i: number): T {
   return element;
 }
 
+const noStart = 'Turn on location to see arrival times. They count from where you are.';
 function renderRide() {
   const next = nextStop();
   const { rows } = timetable(DAYS[day]);
@@ -477,19 +509,20 @@ function renderRide() {
     dayButtons(),
     next
       ? h('div', { class: 'next' },
-          h('div', {}, h('small', {}, `${done.length ? 'Next stop' : 'First stop'}, ${shortClock(timetable(DAYS[dayOf(next)]).rows.find((r) => r.stop === next)!.arrive)}`), h('strong', {}, next.name)),
+          h('div', {}, h('small', {}, `${done.length ? 'Next stop' : 'First stop'}, ${timeAt(DAYS[dayOf(next)], timetable(DAYS[dayOf(next)]).rows.find((r) => r.stop === next)!.arrive, shortClock)}`.replace(', –', '')), h('strong', {}, next.name)),
           h('button', { type: 'button', class: 'primary', onclick: () => goToStop(next) }, 'Go'))
       : h('p', { class: 'note' }, 'All stops are done. Welcome home!'),
+    timesKnown(DAYS[day]) ? '' : h('p', { class: 'note' }, approachNote || (fix ? 'Working out your arrival times…' : noStart)),
     inDayColor(h('ol', { class: 'stops' }, ...rows.map((r) => {
       const { stop, number, leg, seconds, arrive } = r;
       const isDone = done.includes(stop.id);
       const badge = h('b', { class: 'badge' }, isDone ? '✓' : String(number));
       return h('li', { class: stop === next ? 'upcoming' : null }, h('button', { type: 'button', class: isDone ? 'done' : null, onclick: () => openStop(stop) },
         badge,
-        h('span', {}, h('strong', {}, stop.name), h('small', {}, (leg ? legText(leg.km, seconds) : approach ? `${legText(approach.km, approach.seconds)} from you` : 'From your location') + (planMinutes(stop) ? `, plus ${formatDuration(planMinutes(stop) * 60)} of plans` : '')),
+        h('span', {}, h('strong', {}, stop.name), h('small', {}, (leg ? legText(leg.km, seconds) : lead ? `${legText(lead.km, lead.seconds)} from you` : 'From your location') + (planMinutes(stop) ? `, plus ${formatDuration(planMinutes(stop) * 60)} of plans` : '')),
           stayChip(r, r === rows.at(-1)),
           stop.note && h('small', { class: 'memo' }, stop.note)),
-        h('em', {}, shortClock(arrive)),
+        h('em', {}, timeAt(DAYS[day], arrive, shortClock)),
       ));
     })), day),
     ...(done.length ? [h('button', { type: 'button', class: 'plain', onclick: () => {
@@ -511,19 +544,20 @@ function renderItinerary() {
       if (from) list.push(row(clockText(timeOf(d.depart)), from.name, from.detail, 'Leave'));
       for (const r of rows) {
         if (r.leg) list.push(travel(`Ride ${legText(r.leg.km, r.seconds)}`));
-        else list.push(travel(approach
-          ? `From your location: ${legText(approach.km, approach.seconds)}. Leave by ${clockText(r.leave - approach.seconds / 60)}.`
-          : approachNote || 'From your own location. Turn on location to see your ride there.'));
+        else {
+          list.push(row(clockText(Math.max(timeOf(d.depart), lead?.leave ?? 0)), 'Your location', '', 'Leave'));
+          list.push(travel(lead ? `Ride ${legText(lead.km, lead.seconds)}` : approachNote || noStart));
+        }
         for (const p of r.stop.plans ?? []) {
           list.push(h('li', { class: 'between' }, h('span', {}, `+${formatDuration(p.minutes * 60)}`), h('div', {}, h('strong', {}, p.title), p.text && h('small', {}, p.text))));
         }
-        list.push(row(clockText(r.arrive), r.stop.name, r.stop.detail,
-          [stayText(r.stop), !r.leg ? 'Meet here, then leave together' : r === rows.at(-1) ? `${d.title} ends here` : r.stop.stay ? `leave ${clockText(r.leave)}` : 'Ride on'].filter(Boolean).join(r === rows.at(-1) || !r.leg ? '. ' : ', '), r.stop.note));
+        list.push(row(timeAt(d, r.arrive), r.stop.name, r.stop.detail,
+          [stayText(r.stop), !r.leg ? 'Meet here, then leave together' : r === rows.at(-1) ? `${d.title} ends here` : r.stop.stay ? (timesKnown(d) ? `leave ${clockText(r.leave)}` : '') : 'Ride on'].filter(Boolean).join(r === rows.at(-1) || !r.leg ? '. ' : ', '), r.stop.note));
       }
       return inDayColor(h('section', { class: 'day' },
         h('header', {}, h('b', {}, d.title), h('h1', {}, dateText(d.date, 'long')),
           h('p', {}, `${from ? from.name : rows[0].stop.name} to ${rows.at(-1)!.stop.name}`)),
-        daySummary(km, ride, end),
+        daySummary(d, km, ride, end),
         h('ol', { class: 'plan' }, ...list)), i);
     }),
     h('p', { class: 'note' }, 'Times are estimates without traffic. No expressways are used.'),
@@ -590,7 +624,7 @@ function renderPlace() {
     h('p', { class: 'detail' }, stop.detail),
     stop.note ? h('p', { class: 'memo' }, stop.note) : '',
     inDayColor(h('p', { class: 'where' }, h('b', { class: 'badge' }, String(info.number)), DAYS[dayOf(stop)].title, h('span', {}, dateText(DAYS[dayOf(stop)].date, 'short'))), dayOf(stop)),
-    h('dl', { class: 'facts' }, ...[['Arrive', shortClock(info.arrive)], ['Stay', stop.stay ? formatDuration(stop.stay * 60) : 'No stop'], ['Leave', stop === DAYS[dayOf(stop)].stops.at(-1) ? 'Day ends' : shortClock(info.leave)]]
+    h('dl', { class: 'facts' }, ...[['Arrive', timeAt(DAYS[dayOf(stop)], info.arrive, shortClock)], ['Stay', stop.stay ? formatDuration(stop.stay * 60) : 'No stop'], ['Leave', stop === DAYS[dayOf(stop)].stops.at(-1) ? 'Day ends' : timeAt(DAYS[dayOf(stop)], info.leave, shortClock)]]
       .map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value)))),
     ...(stop.plans ?? []).map((p) => h('p', { class: 'detail' }, `On the way: ${p.title}, ${formatDuration(p.minutes * 60)}`)),
     h('div', { class: 'actions' },
@@ -835,6 +869,11 @@ function arrive() {
   const name = target!.name;
   const stop = stopFor(target);
   if (stop) {
+    // Reaching the first stop fixes the real arrival time, and the rest of the day counts from it.
+    if (stop === STOPS[0] && lead && !done.includes(stop.id) && hasLeft(DAYS[0], Date.now())) {
+      lead = { ...lead, leave: minutesInto(DAYS[0], Date.now()) - lead.seconds / 60 };
+      storeLead(leadKey(), lead);
+    }
     setDone([...done.filter((d) => d !== stop.id), stop.id]);
     tab = 'ride';
     const next = nextStop();
@@ -854,13 +893,14 @@ function applyPlan(plan: Plan) {
   planVersion = plan.version;
   const stop = stopFor(target);
   const wasNext = !!stop && stop === nextStop();
-  const firstPos = STOPS[0].pos.join();
+  const firstKey = leadKey();
   for (const m of stopMarkers) m.remove();
   setPlan(plan.days, plan.legs, plan.people);
   stopMarkers = makeMarkers();
   day = Math.min(day, DAYS.length - 1);
-  if (STOPS[0].pos.join() !== firstPos) {
+  if (leadKey() !== firstKey) {
     approach = null;
+    lead = loadLead(leadKey());
     loadApproach();
   }
   if (stop) {

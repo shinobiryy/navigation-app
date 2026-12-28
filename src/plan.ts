@@ -40,11 +40,29 @@ export interface Row {
   leave: number;
 }
 
-export function timetable(day: Day): { rows: Row[]; km: number; ride: number; end: number } {
+/** The ride from the rider's own location to the first stop of day 1. */
+export interface Lead {
+  km: number;
+  seconds: number;
+  /** Minutes after midnight when it began, if that was later than planned. */
+  leave?: number;
+}
+
+/** Minutes since midnight in the Philippines at the start of the day's date. */
+export const minutesInto = (day: Day, now: number) => (now - Date.parse(`${day.date}T00:00:00+08:00`)) / 60000;
+/** True from the time to leave until a day later. */
+export function hasLeft(day: Day, now: number): boolean {
+  const late = minutesInto(day, now) - Number(day.depart.slice(0, 2)) * 60 - Number(day.depart.slice(3));
+  return late >= 0 && late < 1440;
+}
+
+/** Pass `lead` for day 1 only. The other days start from the last stop of the day before. */
+export function timetable(day: Day, lead: Lead | null = null): { rows: Row[]; km: number; ride: number; end: number } {
   const [hour, minute] = day.depart.split(':').map(Number);
   let clock = hour * 60 + minute;
-  let km = 0;
-  let ride = 0;
+  let km = lead?.km ?? 0;
+  let ride = lead?.seconds ?? 0;
+  if (lead) clock = Math.max(clock, lead.leave ?? 0) + lead.seconds / 60;
   const rows = day.stops.map((stop) => {
     const leg = legTo(stop.id);
     const seconds = leg ? (stop.ride !== undefined ? stop.ride * 60 : leg.seconds) : 0;

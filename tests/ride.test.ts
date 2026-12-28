@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cumulative, decodeShape, encodeShape, legKey, metres, simplify, viasAhead, type LngLat } from '../src/nav';
-import { STOPS, clockText, dateText, legShape, legTo, timetable } from '../src/plan';
+import { STOPS, clockText, dateText, hasLeft, legShape, legTo, timetable } from '../src/plan';
 import { DAYS } from '../src/ride';
 import { splitPoints } from '../src/roads';
 
@@ -27,6 +27,20 @@ describe('the ride plan', () => {
     expect(rows[2].arrive).toBeCloseTo(rows[1].arrive + 30 + legTo('malico')!.seconds / 60);
     const last = timetable(DAYS[1]).rows;
     expect(last[2].arrive).toBeCloseTo(last[1].leave + 60 + legTo('technohub')!.seconds / 60);
+  });
+  it('counts day 1 from the rider\'s own location, not from the first stop', () => {
+    const day = { ...DAYS[0], depart: '02:00' };
+    const { rows, km } = timetable(day, { km: 90, seconds: 2.5 * 3600 });
+    expect(clockText(rows[0].arrive)).toBe('4:30 AM');
+    expect(rows[1].arrive).toBeCloseTo(270 + rows[0].stop.stay + legTo('san-nicolas')!.seconds / 60);
+    expect(km).toBeCloseTo(90 + timetable(day).km);
+  });
+  it('counts from the real time when the rider leaves late, never earlier than planned', () => {
+    const day = { ...DAYS[0], depart: '02:00' };
+    expect(timetable(day, { km: 9, seconds: 1800, leave: 150 }).rows[0].arrive).toBe(180);
+    expect(timetable(day, { km: 9, seconds: 1800, leave: 60 }).rows[0].arrive).toBe(150);
+    const at = (t: string) => hasLeft(day, Date.parse(`${t}:00+08:00`));
+    expect([at('2027-01-15T01:59'), at('2027-01-15T02:00'), at('2027-01-16T02:00')]).toEqual([false, true, false]);
   });
   it('writes clock times', () => {
     expect([0, 303, 720, 1439, 1500, -30].map(clockText)).toEqual(['12:00 AM', '5:05 AM', '12:00 PM', '12:00 AM (next day)', '1:00 AM (next day)', '11:30 PM (day before)']);

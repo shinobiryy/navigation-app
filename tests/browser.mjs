@@ -129,6 +129,10 @@ async function rideAndItinerary() {
   check('day 1 lists 8 stops, starting from my location', (await page.locator('.stops li').count()) === 8, await page.locator('.stops li').first().innerText().then((t) => t.replaceAll('\n', ', ')));
   const stays = await page.locator('.stops li').allInnerTexts();
   check('the ride shows how long we stay at each stop', stays[1].includes('Stay 30 min, leave') && stays[4].includes('Stay 45 min') && !stays[0].includes('Stay'));
+  // Leaves home at 5:00, so the first stop is that plus the ride there.
+  const [, away] = stays[0].match(/(\d+) min from you/) ?? [];
+  const reach = +stays[0].match(/5:(\d\d) AM/)?.[1];
+  check('the first arrival adds the ride from my location', away > 0 && Math.abs(reach - away) <= 5, `${away} min away, 5:${reach}`);
   check('stops are numbered on the map', (await page.locator('.stop-pin').allInnerTexts()).join() === '1,2,3,4,5,6,7,8');
   check('every stop of the day is visible above the panel', await page.evaluate(() => {
     const top = document.querySelector('#panel').getBoundingClientRect().top;
@@ -143,7 +147,7 @@ async function rideAndItinerary() {
   const plan = await page.locator('#content').innerText();
   check('itinerary shows both dates', plan.includes('Friday, January 15, 2027') && plan.includes('Saturday, January 16, 2027'));
   check('itinerary has Mt. Olis and the breaks on the way home', plan.includes('Mt. Olis View Point') && !plan.includes('Polis') && /\+1 h\s+Breaks/.test(plan));
-  check('itinerary shows when to leave home', /Leave by \d+:\d\d [AP]M/.test(plan));
+  check('itinerary shows when to leave home', /5:00 AM\s+Your location\s+Leave/.test(plan));
   check('no sideways scrolling on phone', await noOverflow(page));
   await page.screenshot({ path: '.shots/3-itinerary.png' });
   await page.locator('#content').evaluate((e) => { e.style.maxHeight = 'none'; e.parentElement.style.maxHeight = 'none'; e.parentElement.style.position = 'absolute'; e.parentElement.style.bottom = 'auto'; e.parentElement.style.top = '0'; document.body.style.overflow = 'visible'; });
@@ -163,6 +167,7 @@ async function startingPlace() {
   const { context, page } = await open(phone, false);
   await page.goto(url);
   check('there is no search on the main screen', !(await page.locator('#query').isVisible()) && (await page.locator('#tabs').innerText()).replace(/\s+/g, ' ') === 'Ride Itinerary Attendees');
+  check('without a location no arrival times are made up', (await page.locator('.stops em').allInnerTexts()).every((t) => t === '–') && (await page.locator('#content').innerText()).includes('Turn on location'));
   await tab(page, 'Attendees');
   check('attendees can be opened', (await page.locator('#content').innerText()).includes('Nobody has been added yet'));
   await tab(page, 'Ride');
@@ -257,6 +262,27 @@ async function trip() {
   await context.close();
 }
 
+/** On the morning itself, an hour after everyone should have left. */
+async function rideDay() {
+  const { context, page } = await open(phone);
+  await page.clock.install({ time: new Date('2027-01-15T06:00:00+08:00') });
+  await page.goto(url);
+  await page.waitForFunction(() => /AM/.test(document.querySelector('.stops em')?.textContent));
+  const first = () => page.locator('.stops em').first().innerText();
+  const mins = (t) => { const [, h, m] = t.match(/(\d+):(\d+)/); return h * 60 + +m; };
+  const a = await first();
+  check('after leaving time, arrival counts from now', mins(a) >= 360 && mins(a) <= 390, a);
+  await page.clock.runFor(30 * 60_000);
+  const b = await first();
+  check('and moves on while the rider is still there', Math.abs(mins(b) - mins(a) - 30) <= 5, `${a} -> ${b}`);
+  await context.setGeolocation({ latitude: 15.1, longitude: 120.94, accuracy: 8 });
+  await page.waitForFunction((t) => document.querySelector('.stops em').textContent !== t, b, { timeout: 15000 }).catch(() => {});
+  const c = await first();
+  check('and follows the live location', mins(c) > mins(b) + 5, `${b} -> ${c}`);
+  check('no script errors (ride day)', !page.errors.length, page.errors.join('; '));
+  await context.close();
+}
+
 async function problems() {
   const { context, page } = await open(desktop, false);
   let reply = { status: 429, body: '{}' };
@@ -301,7 +327,7 @@ async function problems() {
   await context.close();
 }
 
-const all = { folding, rideAndItinerary, startingPlace, rideHome, trip, problems };
+const all = { rideDay, folding, rideAndItinerary, startingPlace, rideHome, trip, problems };
 const chosen = process.argv.slice(2);
 await Promise.all(Object.entries(all).filter(([n]) => !chosen.length || chosen.includes(n)).map(([name, run]) =>
   run().catch((e) => check(`${name} finished`, false, e.message.split('\n').slice(0, 4).join(' ')))));

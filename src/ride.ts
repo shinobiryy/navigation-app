@@ -36,7 +36,7 @@ export interface Stop {
 export interface Day {
   title: string;
   date: string;
-  /** Day 1: when the group leaves the first stop. Later days: when it leaves the last stop of the day before. */
+  /** Day 1: when each rider leaves their own location for the first stop. Later days: when it leaves the last stop of the day before. */
   depart: string;
   stops: Stop[];
 }
