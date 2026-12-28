@@ -9,8 +9,8 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/png" href="./icon-192.png" />
     <link rel="apple-touch-icon" href="./icon-192.png" />
-    <script type="module" crossorigin src="./assets/index-DB-tGhNQ.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DUEyaB6n.css">
+    <script type="module" crossorigin src="./assets/index-BxkwNWzA.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-BVEl2YI5.css">
   </head>
   <body>
     <div id="map" aria-label="Map"></div>
@@ -26,14 +26,14 @@
     <main id="panel">
       <form id="search" role="search">
         <button type="button" id="back" aria-label="Back" hidden></button>
-        <input id="query" type="search" placeholder="Where to?" aria-label="Search for a place"
+        <input id="query" type="search" placeholder="Choose a starting place" aria-label="Search for a place"
           autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" />
       </form>
       <div id="content"></div>
       <nav id="tabs" aria-label="Sections">
         <button type="button" data-tab="ride">Ride</button>
         <button type="button" data-tab="itinerary">Itinerary</button>
-        <button type="button" data-tab="search">Search</button>
+        <button type="button" data-tab="people">Attendees</button>
       </nav>
     </main>
 
@@ -41,6 +41,8 @@
       <button id="locate" type="button" aria-label="Show my location"></button>
     </div>
 
+    <div id="edge" aria-hidden="true"></div>
+    <dialog id="admin" aria-label="Admin"></dialog>
     <div id="message" role="status" hidden></div>
   </body>
 </html>
