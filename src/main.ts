@@ -3,12 +3,14 @@ import './style.css';
 import { AttributionControl, LngLatBounds, Map as MapView, Marker, setWorkerUrl, type GeoJSONSource } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import {
-  OffRoute, formatDistance, formatDuration, hasArrived, matchRoute, metres, progress,
+  OffRoute, formatDistance, formatDuration, hasArrived, matchRoute, metres, progress, viasAhead,
   type Fix, type LngLat, type Match, type Route,
 } from './nav';
-import { FriendlyError, findRoute, searchPlaces, type Mode, type Place } from './services';
+import { FriendlyError, PHILIPPINES, findRoute, searchPlaces, type Place } from './services';
 import { icons, stepIcon } from './icons';
-import { loadSaved, samePlace, storeSaved } from './saved';
+import { loadDone, loadSaved, samePlace, storeDone, storeSaved } from './saved';
+import { DAYS, type Stop } from './ride';
+import { STOPS, clockText, dateText, legShape, legTo, timetable } from './plan';
 
 setWorkerUrl(workerUrl);
 
@@ -32,20 +34,22 @@ function h(tag: string, props: Record<string, unknown> = {}, ...children: Child[
   return node;
 }
 
-const MODES: [Mode, string][] = [
-  ['auto', 'Car'],
-  ['motor_scooter', 'Motorcycle'],
-  ['bicycle', 'Bicycle'],
-  ['pedestrian', 'Walking'],
-];
-
 type View = 'home' | 'place' | 'route' | 'nav';
 let view: View = 'home';
 let target: Place | null = null;
 /** null means "my location". */
 let start: Place | null = null;
 let pickingStart = false;
-let mode: Mode = 'auto';
+type Tab = 'ride' | 'itinerary' | 'search';
+let tab: Tab = 'ride';
+let done = loadDone();
+const nextStop = () => STOPS.find((s) => !done.includes(s.id)) ?? null;
+const dayOf = (stop: Stop) => DAYS.findIndex((d) => d.stops.includes(stop));
+let day = Math.max(0, DAYS.findIndex((d) => d.stops.some((s) => s === nextStop())));
+const stopFor = (place: Place | null) => STOPS.find((s) => s.id === place?.id) ?? null;
+/** The road from the rider to the first stop, drawn before the ride starts. */
+let approach: Route | null = null;
+let approachNote = '';
 let route: Route | null = null;
 let routeError = '';
 let saved = loadSaved();
@@ -72,8 +76,8 @@ const explain = (e: unknown) => {
 const map = new MapView({
   container: 'map',
   style: 'https://tiles.openfreemap.org/styles/liberty',
-  center: [0, 20],
-  zoom: 1.5,
+  bounds: [[119.9, 14.4], [121.9, 17.3]],
+  maxBounds: [[PHILIPPINES[0] - 5, PHILIPPINES[1] - 5], [PHILIPPINES[2] + 5, PHILIPPINES[3] + 5]],
   attributionControl: false,
 });
 map.addControl(new AttributionControl({ compact: true, customAttribution: 'Search: Photon | Routes: Valhalla, FOSSGIS' }), 'bottom-right');
@@ -81,11 +85,16 @@ map.addControl(new AttributionControl({ compact: true, customAttribution: 'Searc
 let mapReady = false;
 map.on('load', () => {
   mapReady = true;
+  map.addSource('plan', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addSource('route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   const layout = { 'line-cap': 'round', 'line-join': 'round' } as const;
+  map.addLayer({ id: 'plan-edge', type: 'line', source: 'plan', layout, paint: { 'line-color': '#ffffff', 'line-width': 8 } });
+  map.addLayer({ id: 'plan-line', type: 'line', source: 'plan', filter: ['!', ['get', 'approach']], layout, paint: { 'line-color': ['get', 'color'], 'line-width': 5 } });
+  map.addLayer({ id: 'approach-line', type: 'line', source: 'plan', filter: ['get', 'approach'], layout, paint: { 'line-color': '#1657d9', 'line-width': 4, 'line-dasharray': [0.5, 2] } });
   map.addLayer({ id: 'route-edge', type: 'line', source: 'route', layout, paint: { 'line-color': '#ffffff', 'line-width': 11 } });
   map.addLayer({ id: 'route-line', type: 'line', source: 'route', layout, paint: { 'line-color': '#1657d9', 'line-width': 7 } });
   drawRoute();
+  drawPlan();
 });
 map.on('error', (e) => {
   console.warn('Map:', e.error?.message);
@@ -112,13 +121,47 @@ function drawRoute() {
   });
 }
 
+const DAY_COLORS = ['#0b7a5e', '#b5460f'];
+const stopMarkers = STOPS.map((stop, i) => {
+  const element = h('button', { type: 'button', class: 'stop-pin', 'aria-label': `Stop ${i + 1}: ${stop.name}`, onclick: (e: Event) => {
+    e.stopPropagation();
+    if (view === 'home' && !pickingStart || view === 'place') openStop(stop);
+  } }, String(i + 1));
+  element.style.background = DAY_COLORS[dayOf(stop)];
+  return new Marker({ element }).setLngLat(stop.pos);
+});
+
+/** The chosen day's roads and stops. Hidden while a single route is on the map. */
+function drawPlan() {
+  const show = view === 'home' || view === 'place';
+  STOPS.forEach((stop, i) => {
+    if (show && dayOf(stop) === day) stopMarkers[i].addTo(map);
+    else stopMarkers[i].remove();
+    stopMarkers[i].getElement().classList.toggle('done', done.includes(stop.id));
+  });
+  if (!mapReady) return;
+  const line = (coordinates: LngLat[], isApproach: boolean) => ({
+    type: 'Feature' as const, properties: { approach: isApproach, color: DAY_COLORS[day] }, geometry: { type: 'LineString' as const, coordinates },
+  });
+  const lines = show ? DAYS[day].stops.filter((s) => legTo(s.id)).map((s) => line(legShape(s.id), false)) : [];
+  if (show && day === 0 && approach) lines.push(line(approach.shape, true));
+  map.getSource<GeoJSONSource>('plan')!.setData({ type: 'FeatureCollection', features: lines });
+}
+
+function fitDay() {
+  const bounds = new LngLatBounds();
+  for (const s of DAYS[day].stops) for (const p of [s.pos, ...legShape(s.id)]) bounds.extend(p);
+  if (day === 0 && approach) for (const p of approach.shape) bounds.extend(p);
+  map.fitBounds(bounds, { padding: clearSpace(), duration: 700 });
+}
+
 const wide = matchMedia('(min-width: 760px)');
 /** Keeps the part of the map we care about clear of the panel. */
 function clearSpace() {
   const box = panel.getBoundingClientRect();
   return wide.matches
     ? { top: 60, bottom: 60, right: 60, left: box.right + 50 }
-    : { top: 60, left: 40, right: 40, bottom: Math.min(innerHeight - box.top + 40, innerHeight * 0.65) };
+    : { top: 60, left: 40, right: 40, bottom: Math.min(innerHeight - box.top + 70, innerHeight * 0.7) };
 }
 
 function fitRoute() {
@@ -145,7 +188,8 @@ new ResizeObserver(() => {
 }).observe(panel);
 
 map.on('click', (e) => {
-  if (view !== 'home' && view !== 'place') return;
+  // Only the search tab takes taps, so touching the ride map by accident does nothing.
+  if (!(view === 'home' && (tab === 'search' || pickingStart)) && !(view === 'place' && !stopFor(target))) return;
   const { lng, lat } = e.lngLat.wrap();
   const place = { name: 'Dropped pin', detail: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, pos: [lng, lat] as LngLat };
   if (pickingStart) chooseStart(place);
@@ -154,7 +198,6 @@ map.on('click', (e) => {
 
 // ---------- Location ----------
 
-let centred = false;
 let watchId: number | null = null;
 function watchLocation() {
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
@@ -169,10 +212,7 @@ function watchLocation() {
       locationProblem = '';
       if (view === 'nav') return follow();
       showMarker(me, fix.pos);
-      if (first && view === 'home' && !centred) {
-        centred = true;
-        goTo(fix.pos);
-      }
+      if (first) loadApproach();
       if (first && view === 'route' && !start && !route) loadRoute();
     },
     (e) => {
@@ -185,6 +225,27 @@ function watchLocation() {
     },
     { enableHighAccuracy: true, maximumAge: 2000, timeout: 25000 },
   );
+}
+
+async function loadApproach() {
+  const first = STOPS[0];
+  if (!fix || done.length) return;
+  try {
+    approach = await findRoute(fix.pos, first.pos, [], 1, new AbortController().signal);
+    approachNote = '';
+  } catch (e) {
+    approachNote = explain(e);
+  }
+  if (view === 'home') {
+    const wasRide = tab !== 'search' && !pickingStart;
+    if (wasRide) {
+      const at = content.scrollTop;
+      renderHome();
+      content.scrollTop = at;
+      if (day === 0 && approach) fitDay();
+    }
+  }
+  drawPlan();
 }
 
 locateButton.addEventListener('click', () => {
@@ -261,8 +322,12 @@ function placeList(places: Place[]) {
 function setView(next: View) {
   view = next;
   document.body.dataset.view = next;
-  $('search').hidden = next === 'route' || next === 'nav';
+  const searching = next === 'home' && (tab === 'search' || pickingStart);
+  $('search').hidden = !searching && !(next === 'place' && !stopFor(target));
   backButton.hidden = next === 'home' && !pickingStart;
+  $('tabs').hidden = next !== 'home' || pickingStart;
+  for (const b of $('tabs').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
+  drawPlan();
   $('turn').hidden = next !== 'nav';
   locateButton.replaceChildren(icons.locate());
   content.scrollTop = 0;
@@ -280,17 +345,110 @@ function showHome() {
     showMarker(pin, null);
   }
   setView('home');
-  query.placeholder = pickingStart ? 'Choose a starting place' : 'Where to?';
+  query.placeholder = pickingStart ? 'Choose a starting place' : 'Search in the Philippines';
   renderHome();
+}
+
+for (const b of $('tabs').querySelectorAll('button')) {
+  b.addEventListener('click', () => {
+    tab = b.dataset.tab as Tab;
+    query.value = '';
+    showHome();
+    if (tab !== 'search') fitDay();
+  });
+}
+
+const asPlace = (s: Stop): Place => ({ id: s.id, name: s.name, detail: s.detail, pos: s.pos });
+function openStop(stop: Stop) {
+  if (dayOf(stop) !== day) day = dayOf(stop);
+  openPlace(asPlace(stop));
+}
+function goToStop(stop: Stop) {
+  target = asPlace(stop);
+  start = null;
+  day = dayOf(stop);
+  openRoute();
+}
+
+const dayButtons = () => h('div', { class: 'days', role: 'group', 'aria-label': 'Day' }, ...DAYS.map((d, i) =>
+  h('button', { type: 'button', 'aria-pressed': String(i === day), onclick: () => {
+    day = i;
+    showHome();
+    fitDay();
+  } }, h('strong', {}, d.title), dateText(d.date, 'short')),
+));
+
+const legText = (km: number, seconds: number) => `${Math.round(km)} km, ${formatDuration(Math.round(seconds / 300) * 300)}`;
+
+function renderRide() {
+  const next = nextStop();
+  content.replaceChildren(
+    dayButtons(),
+    next
+      ? h('div', { class: 'next' },
+          h('div', {}, h('small', {}, done.length ? 'Next stop' : 'First stop'), h('strong', {}, next.name)),
+          h('button', { type: 'button', class: 'primary', onclick: () => goToStop(next) }, 'Go'))
+      : h('p', { class: 'note' }, 'All stops are done. Welcome home!'),
+    h('ol', { class: 'stops' }, ...timetable(DAYS[day]).rows.map(({ stop, number, leg, arrive }) => {
+      const isDone = done.includes(stop.id);
+      const badge = h('b', { class: 'badge' }, isDone ? '✓' : String(number));
+      badge.style.background = DAY_COLORS[day];
+      return h('li', {}, h('button', { type: 'button', class: isDone ? 'done' : null, onclick: () => openStop(stop) },
+        badge,
+        h('span', {}, h('strong', {}, stop.name), h('small', {}, leg ? legText(leg.km, leg.seconds) : approach ? `${legText(approach.km, approach.seconds)} from you` : 'From your location')),
+        h('em', {}, clockText(arrive).replace(/ \(.*/, '')),
+      ));
+    })),
+    ...(done.length ? [h('button', { type: 'button', class: 'plain', onclick: () => {
+      setDone([]);
+      showHome();
+    } }, 'Clear all visited stops')] : []),
+  );
+}
+
+function renderItinerary() {
+  content.replaceChildren(
+    h('p', { class: 'note' }, 'Times are estimates without traffic. No expressways are used.'),
+    ...DAYS.map((d, i) => {
+      const { rows, km, ride, end } = timetable(d);
+      const from = i ? DAYS[i - 1].stops.at(-1)! : null;
+      const row = (time: string, name: string, detail: string, extra: string) =>
+        h('li', {}, h('time', {}, time), h('div', {}, h('strong', {}, name), h('small', {}, detail), extra && h('small', {}, extra)));
+      const travel = (text: string) => h('li', { class: 'travel' }, h('span', {}), h('div', {}, text));
+      const list: HTMLElement[] = [];
+      if (from) list.push(row(clockText(timeOf(d.depart)), from.name, from.detail, 'Leave'));
+      for (const r of rows) {
+        const rest = r.stop.rest ? `, plus ${formatDuration(r.stop.rest * 60)} of breaks` : '';
+        if (r.leg) list.push(travel(`Ride ${legText(r.leg.km, r.leg.seconds)}${rest}`));
+        else list.push(travel(approach
+          ? `From your location: ${legText(approach.km, approach.seconds)}. Leave by ${clockText(r.leave - approach.seconds / 60)}.`
+          : approachNote || 'From your own location. Turn on location to see your ride there.'));
+        list.push(row(clockText(r.arrive), r.stop.name, r.stop.detail,
+          !r.leg ? 'Meet here, then leave together' : r === rows.at(-1) ? `${d.title} ends here` : `Stop for ${formatDuration(r.stop.stay * 60)}, leave ${clockText(r.leave)}`));
+      }
+      return h('section', { class: 'day' },
+        h('h1', {}, `${d.title}: ${dateText(d.date, 'long')}`),
+        h('p', { class: 'detail' }, `${from ? from.name : rows[0].stop.name} to ${rows.at(-1)!.stop.name}. ${Math.round(km)} km, ${formatDuration(Math.round(ride / 300) * 300)} of riding, ends about ${clockText(end)}.`),
+        h('ol', { class: 'plan' }, ...list));
+    }),
+  );
+}
+const timeOf = (text: string) => Number(text.slice(0, 2)) * 60 + Number(text.slice(3));
+
+function setDone(next: string[]) {
+  done = next;
+  if (!storeDone(done)) say('This browser is blocking storage, so visited stops will be forgotten when you close the page.');
 }
 
 function renderHome() {
   results = [];
+  if (!pickingStart && tab === 'ride') return renderRide();
+  if (!pickingStart && tab === 'itinerary') return renderItinerary();
   content.replaceChildren(
     ...(pickingStart ? [h('button', { type: 'button', class: 'wide-link', onclick: () => chooseStart(null) }, 'Use my location')] : []),
     saved.length
       ? h('div', {}, h('h2', {}, 'Saved places'), placeList(saved))
-      : h('p', { class: 'note' }, 'Search for a place, or tap the map.'),
+      : h('p', { class: 'note' }, 'Search for a fuel station, food or any place in the Philippines, or tap the map.'),
   );
 }
 
@@ -311,7 +469,7 @@ function openPlace(place: Place, move = true) {
   start = null;
   query.value = place.name;
   setView('place');
-  showMarker(pin, place.pos);
+  showMarker(pin, stopFor(place) ? null : place.pos);
   renderPlace();
   if (move) goTo(place.pos);
 }
@@ -319,6 +477,28 @@ function openPlace(place: Place, move = true) {
 function renderPlace() {
   const place = target!;
   const known = saved.find((s) => samePlace(s, place));
+  const stop = stopFor(place);
+  if (stop) {
+    const isDone = done.includes(stop.id);
+    const info = timetable(DAYS[dayOf(stop)]).rows.find((r) => r.stop === stop)!;
+    content.replaceChildren(
+      h('div', { class: 'ends' },
+        h('button', { type: 'button', class: 'round', 'aria-label': 'Back', onclick: () => {
+          showHome();
+          fitDay();
+        } }, icons.back()),
+        h('div', {}, h('h1', {}, stop.name))),
+      h('p', { class: 'detail' }, stop.detail),
+      h('p', { class: 'detail' }, `${DAYS[dayOf(stop)].title}, stop ${info.number}, about ${clockText(info.arrive)}`),
+      h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'primary', onclick: () => goToStop(stop) }, 'Directions'),
+        h('button', { type: 'button', onclick: () => {
+          setDone(isDone ? done.filter((d) => d !== stop.id) : [...done, stop.id]);
+          renderPlace();
+          drawPlan();
+        } }, isDone ? 'Mark as not visited' : 'Mark as visited')));
+    return;
+  }
   content.replaceChildren(
     h('h1', {}, known?.name ?? place.name),
     h('p', { class: 'detail' }, place.detail),
@@ -363,6 +543,12 @@ function updateSaved(next: Place[]) {
 
 let routeAbort = new AbortController();
 
+function routeTo(from: LngLat, place: Place, signal: AbortSignal) {
+  const stop = stopFor(place);
+  const via = stop?.via?.length ? viasAhead(legShape(stop.id), stop.via, from) : [];
+  return findRoute(from, place.pos, via, (stop && legTo(stop.id)?.pace) || 1, signal);
+}
+
 function chooseStart(place: Place | null) {
   pickingStart = false;
   start = place;
@@ -389,7 +575,7 @@ async function loadRoute() {
   renderRoute();
   if (!from) return;
   try {
-    const found = await findRoute(from, target!.pos, mode, signal);
+    const found = await routeTo(from, target!, signal);
     if (signal.aborted) return;
     route = found;
   } catch (e) {
@@ -418,17 +604,9 @@ function renderRoute() {
         h('p', {}, h('small', {}, 'To'), target!.name),
       ),
     ),
-    h('div', { class: 'modes', role: 'group', 'aria-label': 'Way of travelling' }, ...MODES.map(([id, label]) =>
-      h('button', {
-        type: 'button', 'aria-pressed': String(id === mode), onclick: () => {
-          mode = id;
-          loadRoute();
-        },
-      }, icons[id](), label),
-    )),
     route
       ? h('div', { class: 'summary' },
-          h('div', {}, h('strong', {}, formatDuration(route.seconds)), h('span', {}, `${formatDistance(Math.max(10, route.km * 1000))}, without traffic`)),
+          h('div', {}, h('strong', {}, formatDuration(route.seconds)), h('span', {}, `${formatDistance(Math.max(10, route.km * 1000))}, no expressways`)),
           !start && h('button', { type: 'button', class: 'primary', onclick: startNavigation }, 'Start'),
         )
       : h('p', { class: 'note' }, routeError || waiting),
@@ -513,7 +691,7 @@ function moveCamera(m: Match) {
   map.easeTo({
     center: m.point,
     bearing: m.bearing,
-    zoom: mode === 'pedestrian' ? 17.5 : 16.5,
+    zoom: 16.5,
     pitch: 45,
     offset: [0, innerHeight * 0.17],
     duration: 900,
@@ -557,7 +735,7 @@ async function reroute() {
   const abort = (rerouteAbort = new AbortController());
   say('You left the route. Finding a new one…', 0);
   try {
-    const next = await findRoute(fix!.pos, target!.pos, mode, abort.signal);
+    const next = await routeTo(fix!.pos, target!, abort.signal);
     if (abort.signal.aborted) return;
     route = next;
     along = 0;
@@ -574,9 +752,18 @@ async function reroute() {
 
 function arrive() {
   const name = target!.name;
+  const stop = stopFor(target);
+  if (stop) {
+    setDone([...done.filter((d) => d !== stop.id), stop.id]);
+    tab = 'ride';
+    const next = nextStop();
+    if (next) day = dayOf(next);
+  }
   stopNavigation();
-  say(`You have arrived at ${name}.`, 10000);
+  const next = stop && nextStop();
+  say(`You have arrived at ${name}.${next ? ` Next stop: ${next.name}.` : ''}`, 10000);
 }
 
 showHome();
+fitDay();
 watchLocation();

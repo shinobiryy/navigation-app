@@ -185,3 +185,61 @@ export function formatDuration(s: number): string {
   const rest = min % 60;
   return rest ? `${Math.floor(min / 60)} h ${rest} min` : `${min / 60} h`;
 }
+
+/**
+ * Scooter routing never uses expressways, unlike motorcycle routing, which only prefers to avoid them.
+ * These options keep it on main roads and stop it going the long way round to avoid hills.
+ */
+export const RIDE_COSTING = { top_speed: 80, use_primary: 1, use_hills: 1 };
+
+export function encodeShape(shape: LngLat[]): string {
+  let out = '';
+  let last = [0, 0];
+  for (const [lng, lat] of shape) {
+    const now = [Math.round(lat * 1e6), Math.round(lng * 1e6)];
+    for (const k of [0, 1]) {
+      const d = now[k] - last[k];
+      let v = d < 0 ? ~(d << 1) : d << 1;
+      while (v >= 0x20) {
+        out += String.fromCharCode((0x20 | (v & 0x1f)) + 63);
+        v >>>= 5;
+      }
+      out += String.fromCharCode(v + 63);
+    }
+    last = now;
+  }
+  return out;
+}
+
+/** Drops points that sit within `tolerance` metres of the line without them (Douglas-Peucker). */
+export function simplify(shape: LngLat[], tolerance: number): LngLat[] {
+  const keep = new Set([0, shape.length - 1]);
+  const todo: [number, number][] = [[0, shape.length - 1]];
+  while (todo.length) {
+    const [a, b] = todo.pop()!;
+    const line = [shape[a], shape[b]];
+    const route = { shape: line, cum: cumulative(line), steps: [], km: 0, seconds: 0 };
+    let worst = tolerance;
+    let at = -1;
+    for (let i = a + 1; i < b; i++) {
+      const off = nearest(route, shape[i], -Infinity, Infinity)?.off ?? metres(shape[i], shape[a]);
+      if (off > worst) [worst, at] = [off, i];
+    }
+    if (at > 0) {
+      keep.add(at);
+      todo.push([a, at], [at, b]);
+    }
+  }
+  return shape.filter((_, i) => keep.has(i));
+}
+
+/** Changes when a stop moves, so a test can tell that the saved roads are out of date. */
+export const legKey = (from: { pos: LngLat }, to: { pos: LngLat; via?: LngLat[] }) =>
+  [from.pos, ...(to.via ?? []), to.pos].map((p) => p.map((n) => n.toFixed(5)).join(',')).join(' ');
+
+/** The via points that are still ahead of a position on the leg they belong to. */
+export function viasAhead(leg: LngLat[], via: LngLat[], pos: LngLat): LngLat[] {
+  const route = { shape: leg, cum: cumulative(leg), steps: [], km: 0, seconds: 0 };
+  const here = matchRoute(route, pos, 0).along;
+  return via.filter((v) => matchRoute(route, v, 0).along > here + 500);
+}

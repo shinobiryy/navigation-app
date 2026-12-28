@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Navigation</title>
-    <meta name="description" content="Search for a place, get directions and follow the route." />
+    <title>Ride Navigation</title>
+    <meta name="description" content="Route, stops and itinerary for our motorcycle ride in North Luzon, without expressways." />
     <meta name="theme-color" content="#0b5d4e" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/png" href="./icon-192.png" />
@@ -28,6 +28,11 @@
           autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" />
       </form>
       <div id="content"></div>
+      <nav id="tabs" aria-label="Sections">
+        <button type="button" data-tab="ride">Ride</button>
+        <button type="button" data-tab="itinerary">Itinerary</button>
+        <button type="button" data-tab="search">Search</button>
+      </nav>
     </main>
 
     <div id="tools">

@@ -1,6 +1,6 @@
 {
-  "name": "Navigation",
-  "short_name": "Navigation",
+  "name": "Ride Navigation",
+  "short_name": "Ride",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

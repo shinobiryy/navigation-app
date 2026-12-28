@@ -1,5 +1,5 @@
 // Drives the built app in Chrome. Run "npm run build" first.
-// Search and one route per travel mode use the live services; the simulated trip replays a recorded route.
+// Search and the ride home use the live services; the simulated trip replays recorded routes.
 import { mkdirSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
@@ -10,7 +10,7 @@ const url = external ?? 'http://localhost:4179/';
 mkdirSync('.shots', { recursive: true });
 const browser = await chromium.launch({ channel: 'chrome', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 
-const START = { latitude: 52.517, longitude: 13.3888, accuracy: 8 };
+const START = { latitude: 15.262, longitude: 120.9455, accuracy: 8 };
 const phone = { viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1 };
 const desktop = { viewport: { width: 1280, height: 800 } };
 const results = [];
@@ -32,7 +32,7 @@ const noOverflow = (page) => page.evaluate(() => document.documentElement.scroll
 const live = async (from, to) => {
   const res = await fetch('https://valhalla1.openstreetmap.de/route', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Client-Id': 'navigation-app' },
-    body: JSON.stringify({ locations: [from, to], costing: 'auto', units: 'kilometers', language: 'en-US' }),
+    body: JSON.stringify({ locations: [from, to], costing: 'motor_scooter', units: 'kilometers', language: 'en-US' }),
   });
   if (!res.ok) throw new Error(`Valhalla ${res.status}`);
   return res.json();
@@ -59,7 +59,7 @@ async function endsVisible(page, name) {
   await page.waitForTimeout(1300);
   const bad = await page.evaluate(() => {
     const panel = document.querySelector('#panel').getBoundingClientRect();
-    const markers = [...document.querySelectorAll('.maplibregl-marker')].map((m) => m.getBoundingClientRect());
+    const markers = [...document.querySelectorAll('.maplibregl-marker:not(.stop-pin)')].map((m) => m.getBoundingClientRect());
     const hidden = markers.filter((b) => {
       const x = b.x + b.width / 2;
       const y = b.y + b.height / 2;
@@ -70,99 +70,146 @@ async function endsVisible(page, name) {
   });
   check(name, !bad, bad);
 }
-async function mapTap(page, x, y) {
-  await page.waitForFunction(() => document.querySelector('.maplibregl-canvas'));
-  await page.locator('#map canvas').click({ position: { x, y } });
+const tab = (page, name) => page.locator('#tabs').getByRole('button', { name }).click();
+const cors = { 'Access-Control-Allow-Origin': '*' };
+
+async function rideAndItinerary() {
+  const { context, page } = await open(phone);
+  await page.goto(url);
+  await page.waitForSelector('text=from you');
+  await page.waitForTimeout(4000);
+  check('day 1 lists 8 stops, starting from my location', (await page.locator('.stops li').count()) === 8, await page.locator('.stops li').first().innerText().then((t) => t.replaceAll('\n', ', ')));
+  check('stops are numbered on the map', (await page.locator('.stop-pin').allInnerTexts()).join() === '1,2,3,4,5,6,7,8');
+  check('every stop of the day is visible above the panel', await page.evaluate(() => {
+    const top = document.querySelector('#panel').getBoundingClientRect().top;
+    return [...document.querySelectorAll('.stop-pin')].every((p) => { const b = p.getBoundingClientRect(); return b.top > 0 && b.bottom < top; });
+  }));
+  await page.screenshot({ path: '.shots/1-ride.png' });
+  await page.getByRole('button', { name: /Day 2/ }).click();
+  await page.waitForTimeout(1500);
+  check('day 2 lists 3 stops', (await page.locator('.stops li').count()) === 3 && (await page.locator('.stop-pin').count()) === 3);
+  await page.screenshot({ path: '.shots/2-day2.png' });
+  await tab(page, 'Itinerary');
+  const plan = await page.locator('#content').innerText();
+  check('itinerary shows both dates', plan.includes('Friday, January 15, 2027') && plan.includes('Saturday, January 16, 2027'));
+  check('itinerary shows when to leave home', /Leave by \d+:\d\d [AP]M/.test(plan));
+  check('no sideways scrolling on phone', await noOverflow(page));
+  await page.screenshot({ path: '.shots/3-itinerary.png' });
+  await page.locator('#content').evaluate((e) => { e.style.maxHeight = 'none'; e.parentElement.style.maxHeight = 'none'; e.parentElement.style.position = 'absolute'; e.parentElement.style.bottom = 'auto'; e.parentElement.style.top = '0'; document.body.style.overflow = 'visible'; });
+  await page.screenshot({ path: '.shots/4-itinerary-full.png', fullPage: true });
+  await page.reload();
+  await page.locator('.stops li button').first().click();
+  await page.getByRole('button', { name: 'Mark as visited' }).click();
+  await page.reload();
+  check('a visited stop is remembered and the next one is offered', (await page.locator('.next strong').innerText()) === 'San Nicolas stopover');
+  await page.getByRole('button', { name: 'Clear all visited stops' }).click();
+  check('visited stops can be cleared', (await page.locator('.next strong').innerText()) === 'Petron Gapan');
+  check('no script errors (ride)', !page.errors.length, page.errors.join('; '));
+  await context.close();
 }
 
 async function searchAndSave() {
   const { context, page } = await open(phone);
   await page.goto(url);
-  await page.waitForSelector('.me');
-  await page.waitForTimeout(3500);
-  await page.screenshot({ path: '.shots/1-home.png' });
-  await page.fill('#query', 'Brandenburger Tor');
+  await tab(page, 'Search');
+  await page.fill('#query', 'Petron Cabanatuan');
   await page.waitForSelector('.places button');
   check('live search shows suggestions', (await page.locator('.places button').count()) > 0);
-  await page.screenshot({ path: '.shots/2-search.png' });
   await page.locator('.places button').first().click();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await page.fill('#save-name', '<b>Home</b>');
+  await page.fill('#save-name', '<b>Fuel</b>');
   await page.getByRole('button', { name: 'Save place' }).click();
   await page.waitForSelector('text=Remove from saved');
-  await page.screenshot({ path: '.shots/3-place.png' });
-  await page.getByRole('button', { name: 'Directions' }).click();
-  for (const m of ['Car', 'Motorcycle', 'Bicycle', 'Walking']) {
-    if (m !== 'Car') await page.getByRole('button', { name: m }).click();
-    await page.waitForSelector('.steps li');
-    check(`live route: ${m}`, (await page.locator('.steps li').count()) > 1, await page.locator('.summary div').innerText().then((t) => t.replace('\n', ', ')));
-    await page.waitForTimeout(1300);
-  }
-  await endsVisible(page, 'whole route visible on phone');
-  check('no sideways scrolling on phone', await noOverflow(page));
-  await page.screenshot({ path: '.shots/4-route.png' });
+  await page.getByRole('button', { name: 'Back' }).click();
+  await page.fill('#query', 'Berlin Alexanderplatz');
+  await page.waitForFunction(() => /Nothing found/.test(document.querySelector('#content').textContent) || document.querySelector('.places em'));
+  check('search stays in the Philippines', !(await page.locator('#content').innerText()).includes('Germany'));
   await page.reload();
-  await page.waitForSelector('.places button');
-  check('saved place survives a reload, name shown as plain text', (await page.locator('.places strong').first().innerText()) === '<b>Home</b>');
+  await tab(page, 'Search');
+  check('saved place survives a reload, name shown as plain text', (await page.locator('.places strong').first().innerText()) === '<b>Fuel</b>');
   await page.locator('.places button').first().click();
   await page.getByRole('button', { name: 'Remove from saved' }).click();
   await page.reload();
-  await page.waitForSelector('text=Search for a place, or tap the map');
+  await tab(page, 'Search');
+  await page.waitForSelector('text=or tap the map');
   check('saved place can be removed', true);
   check('no script errors (search)', !page.errors.length, page.errors.join('; '));
   await context.close();
 }
 
-async function trip() {
-  const end = { lat: 52.5294, lon: 13.3976 };
-  const first = await live({ lat: START.latitude, lon: START.longitude }, end);
-  // The wrong turn: drive on north past the Torstraße corner.
-  const wrong = [0.0006, 0.0011, 0.0016, 0.002, 0.0024].map((d) => {
-    const corner = decode(first.trip.legs[0].shape)[first.trip.legs[0].maneuvers[1].begin_shape_index];
-    return [corner[0] + d, corner[1] - d * 0.2];
+/** The 400 km ride home, live, from Sagada. */
+async function rideHome() {
+  const { context, page } = await open(phone);
+  await context.setGeolocation({ latitude: 17.0844848, longitude: 120.9005584, accuracy: 8 });
+  const highways = [];
+  page.on('response', async (r) => {
+    if (r.url().endsWith('/route') && r.request().method() === 'POST' && r.ok()) highways.push((await r.json()).trip.legs[0].maneuvers.some((m) => m.highway));
   });
+  await page.goto(url);
+  await page.getByRole('button', { name: /Day 2/ }).click();
+  await page.locator('.stops li button').nth(2).click();
+  await page.waitForTimeout(3000);
+  highways.length = 0;
+  await page.getByRole('button', { name: 'Directions' }).click();
+  await page.waitForSelector('.steps li', { timeout: 40000 });
+  const text = await page.locator('.summary div').innerText();
+  check('live ride home over 200 km', /\b(39|40|41)\d km/.test(text), text.replaceAll('\n', ', '));
+  check('ride home has no expressway', highways.length === 3 && !highways.includes(true), `${highways.length} parts`);
+  check('only one arrival in the directions', (await page.locator('.steps').innerText()).match(/arrived|destination/gi)?.length === 1);
+  await endsVisible(page, 'whole route visible on phone');
+  await page.screenshot({ path: '.shots/5-ride-home.png' });
+  check('no script errors (ride home)', !page.errors.length, page.errors.join('; '));
+  await context.close();
+}
+
+async function trip() {
+  const end = { lat: 15.2768893, lon: 120.9491184 };
+  const first = await live({ lat: START.latitude, lon: START.longitude }, end);
+  const leg = first.trip.legs[0];
+  const road = sample(decode(leg.shape), 50);
+  // The wrong turn: leave the road sideways about a third of the way along.
+  const third = Math.floor(road.length / 3);
+  const wrong = [0.001, 0.0016, 0.0022].map((d) => [road[third][0] + d, road[third][1]]);
   await new Promise((r) => setTimeout(r, 1200));
   const second = await live({ lat: wrong[2][0], lon: wrong[2][1] }, end);
   const { context, page } = await open(phone);
   const asked = [];
   await page.route(routeUrl, (r) => {
-    asked.push(r.request().postDataJSON());
-    r.fulfill({ json: asked.length === 1 ? first : second, headers: { 'Access-Control-Allow-Origin': '*' } });
+    const from = r.request().postDataJSON().locations[0];
+    const again = Math.abs(from.lat - START.latitude) + Math.abs(from.lon - START.longitude) > 0.0005;
+    if (again) asked.push(from);
+    r.fulfill({ json: again ? second : first, headers: cors });
   });
   await page.goto(url);
-  await page.waitForSelector('.me');
-  await page.waitForTimeout(3000);
-  await mapTap(page, 200, 200);
-  await page.getByRole('button', { name: 'Directions' }).click();
+  await page.waitForSelector('text=from you');
+  await page.getByRole('button', { name: 'Go', exact: true }).click();
   await page.getByRole('button', { name: 'Start', exact: true }).click();
   const move = async ([latitude, longitude]) => {
     await context.setGeolocation({ latitude, longitude, accuracy: 8 });
     await page.waitForTimeout(220);
   };
-  const turn = () => page.locator('#turn-text').innerText();
   const left = () => page.locator('.summary span').innerText();
   const before = await left();
-  const leg = first.trip.legs[0];
-  const toCorner = decode(leg.shape).slice(0, leg.maneuvers[1].begin_shape_index);
-  for (const p of sample(toCorner, 50)) await move(p);
-  check('next turn is announced', (await turn()).includes('Torstraße'), `${await page.locator('#turn-distance').innerText()}: ${await turn()}`);
+  for (const p of road.slice(0, third + 1)) await move(p);
+  check('next turn is announced', (await page.locator('#turn-text').innerText()).length > 5, `${await page.locator('#turn-distance').innerText()}: ${await page.locator('#turn-text').innerText()}`);
   check('distance left goes down', before !== (await left()), `${before} -> ${await left()}`);
-  check('no reroute while on the route', asked.length === 1);
+  check('no reroute while on the route', asked.length === 0);
   await page.waitForTimeout(1200);
-  await page.screenshot({ path: '.shots/5-navigating.png' });
+  await page.screenshot({ path: '.shots/6-navigating.png' });
   await page.mouse.move(200, 400); await page.mouse.down(); await page.mouse.move(120, 300, { steps: 5 }); await page.mouse.up();
   check('dragging the map pauses following', await page.evaluate(() => document.body.classList.contains('looking-around')));
   await page.locator('#locate').click();
   check('location button resumes following', !(await page.evaluate(() => document.body.classList.contains('looking-around'))));
-  for (const p of wrong.slice(0, 3)) await move(p);
+  for (const p of wrong) await move(p);
   await page.waitForTimeout(500);
-  check('wrong turn asks for a new route', asked.length === 2);
-  const from = asked[1]?.locations[0];
-  check('new route starts where the driver is', !!from && Math.abs(from.lat - wrong[2][0]) < 0.0007, from && `${from.lat}`);
+  check('wrong turn asks for a new route', asked.length === 1);
+  check('new route starts where the rider is', !!asked[0] && Math.abs(asked[0].lat - wrong[2][0]) + Math.abs(asked[0].lon - wrong[2][1]) < 0.0007);
   for (const p of sample(decode(second.trip.legs[0].shape), 50)) await move(p);
   await page.waitForFunction(() => document.querySelector('#message').textContent.includes('arrived'), null, { timeout: 5000 }).catch(() => {});
-  check('arrival is announced and navigation ends', (await page.locator('#message').innerText().catch(() => '')).includes('arrived') && (await page.locator('body').getAttribute('data-view')) === 'home');
-  check('no extra reroutes', asked.length === 2, `${asked.length} requests`);
+  const said = await page.locator('#message').innerText().catch(() => '');
+  check('arrival is announced with the next stop', said.includes('arrived at Petron Gapan') && said.includes('Next stop: San Nicolas'), said);
+  check('arrival marks the stop as visited', (await page.locator('.next strong').innerText()) === 'San Nicolas stopover');
+  check('no extra reroutes', asked.length === 1, `${asked.length} reroutes`);
   check('no script errors (trip)', !page.errors.length, page.errors.join('; '));
   await context.close();
 }
@@ -170,17 +217,15 @@ async function trip() {
 async function problems() {
   const { context, page } = await open(desktop, false);
   let reply = { status: 429, body: '{}' };
-  await page.route(routeUrl, (r) => (reply ? r.fulfill({ ...reply, headers: { 'Access-Control-Allow-Origin': '*' } }) : r.abort()));
+  await page.route(routeUrl, (r) => (reply ? r.fulfill({ ...reply, headers: cors }) : r.abort()));
   await page.goto(url);
-  await page.fill('#query', 'Alexanderplatz Berlin');
-  await page.locator('.places button').first().click();
-  await page.waitForTimeout(3500);
-  await page.screenshot({ path: '.shots/6-desktop.png' });
-  await page.getByRole('button', { name: 'Directions' }).click();
+  await page.waitForTimeout(4000);
+  await page.screenshot({ path: '.shots/7-desktop.png' });
+  await page.getByRole('button', { name: 'Go', exact: true }).click();
   await page.waitForSelector('text=Location is turned off');
   check('refused location is explained', true);
   await page.getByRole('button', { name: 'Choose starting place' }).click();
-  await page.fill('#query', 'Berlin Hauptbahnhof');
+  await page.fill('#query', 'Quezon City Hall');
   await page.locator('.places button').first().click();
   await page.waitForSelector('text=service is busy');
   check('busy route service is explained', true);
@@ -190,8 +235,12 @@ async function problems() {
   check('unreachable route service is explained', true);
   reply = { status: 400, body: JSON.stringify({ error_code: 154 }) };
   await page.getByRole('button', { name: 'Try again' }).click();
-  await page.waitForSelector('text=too far');
+  await page.waitForSelector('text=more than 200 km');
   check('too-long route is explained', true);
+  reply = { status: 200, body: JSON.stringify({ trip: { summary: {}, legs: [{ shape: '', maneuvers: [{ highway: true }] }] } }) };
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await page.waitForSelector('text=uses an expressway');
+  check('a route with an expressway is refused', true);
   await page.unroute(routeUrl);
   await page.getByRole('button', { name: 'Try again' }).click();
   await page.waitForSelector('.steps li');
@@ -199,17 +248,19 @@ async function problems() {
   await page.waitForTimeout(3000);
   await endsVisible(page, 'whole route visible on desktop');
   check('no sideways scrolling on desktop', await noOverflow(page));
-  await page.screenshot({ path: '.shots/7-desktop-route.png' });
-  await page.route('**/photon.komoot.io/**', (r) => r.abort());
+  await page.screenshot({ path: '.shots/8-desktop-route.png' });
   await page.getByRole('button', { name: 'Back' }).click();
-  await page.fill('#query', 'Potsdam');
+  await page.getByRole('button', { name: 'Back' }).click();
+  await page.route('**/photon.komoot.io/**', (r) => r.abort());
+  await tab(page, 'Search');
+  await page.fill('#query', 'Baguio');
   await page.waitForSelector('text=search service did not respond');
   check('unreachable search is explained', true);
   check('no script errors (problems)', !page.errors.length, page.errors.join('; '));
   await context.close();
 }
 
-const all = { searchAndSave, trip, problems };
+const all = { rideAndItinerary, searchAndSave, rideHome, trip, problems };
 const chosen = process.argv.slice(2);
 await Promise.all(Object.entries(all).filter(([n]) => !chosen.length || chosen.includes(n)).map(([name, run]) =>
   run().catch((e) => check(`${name} finished`, false, e.message.split('\n').slice(0, 4).join(' ')))));

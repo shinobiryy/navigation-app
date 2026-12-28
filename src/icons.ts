@@ -32,8 +32,4 @@ export function stepIcon(type: number): SVGElement {
 export const icons = {
   back: () => svg('<path d="M20 12H4M10 6l-6 6 6 6"/>'),
   locate: () => svg('<circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'),
-  auto: () => svg('<path d="M4 17v-4l2-6h12l2 6v4zM4 13h16"/><path d="M7 17v2M17 17v2"/>'),
-  motor_scooter: () => svg('<circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/><path d="M9 17h6l1-7-2-5h-3M5 11h6l2 6"/>'),
-  bicycle: () => svg('<circle cx="6" cy="16" r="4"/><circle cx="18" cy="16" r="4"/><path d="M6 16l4-8h6l2 8M10 8l4 8H6M8 5h3M15 5h2"/>'),
-  pedestrian: () => svg('<circle cx="13" cy="4" r="1.500"/><path d="M12 8l-1 6 4 3 1 5M11 14l-3 7M12 8l-4 2-1 3M12 8l3 3h3"/>'),
 };
