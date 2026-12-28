@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Navigation</title>
+    <meta name="description" content="Search for a place, get directions and follow the route." />
+    <meta name="theme-color" content="#0b5d4e" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="./icon-192.png" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+    <script type="module" crossorigin src="./assets/index-xajHqO-d.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DqgUs79V.css">
+  </head>
+  <body>
+    <div id="map" aria-label="Map"></div>
+
+    <section id="turn" aria-live="polite" hidden>
+      <div id="turn-icon"></div>
+      <div>
+        <div id="turn-distance"></div>
+        <div id="turn-text"></div>
+      </div>
+    </section>
+
+    <main id="panel">
+      <form id="search" role="search">
+        <button type="button" id="back" aria-label="Back" hidden></button>
+        <input id="query" type="search" placeholder="Where to?" aria-label="Search for a place"
+          autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" />
+      </form>
+      <div id="content"></div>
+    </main>
+
+    <div id="tools">
+      <button id="locate" type="button" aria-label="Show my location"></button>
+    </div>
+
+    <div id="message" role="status" hidden></div>
+  </body>
+</html>
