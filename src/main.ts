@@ -209,7 +209,8 @@ const roadDot = new Marker({ element: h('div', { class: 'road-dot' }) });
 const profile = makeProfile((pos) => showMarker(roadDot, pos));
 const profiles = new Map<string, Profile>();
 let profileKey = '';
-const keyOf = (d: Day) => d.stops.map((s) => legTo(s.id)?.key ?? s.id).join();
+// Heights that were still loading for an old plan must not be shown for the new one.
+const keyOf = (d: Day) => `${planVersion}:` + d.stops.map((s) => legTo(s.id)?.key ?? s.id).join();
 /** The stop closest to the highest point, when the road there is really near it. */
 function topStop(p: Profile) {
   const s = p.stops.reduce((a, b) => (Math.abs(b.km - p.top.km) < Math.abs(a.km - p.top.km) ? b : a));
@@ -1093,6 +1094,7 @@ function applyPlan(plan: Plan) {
   setPlan(plan.days, plan.legs, plan.people);
   stopMarkers = makeMarkers();
   day = Math.min(day, DAYS.length - 1);
+  showProfile();
   if (leadKey() !== firstKey) {
     // On another date the road to the same first stop is still as long, so the times can stay on screen.
     const samePlace = STOPS[0].pos.join() === firstPos;

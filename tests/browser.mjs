@@ -80,6 +80,8 @@ async function swipe(page, x, y, dy) {
   for (let i = 1; i <= 10; i++) { await at('touchMove', [{ x, y: y + (dy * i) / 10 }]); await page.waitForTimeout(16); }
   await at('touchEnd', []);
   await page.waitForTimeout(1200);
+  // Drawing the map in software can hold the slide up, so wait until it has really ended.
+  await page.waitForFunction(() => !document.querySelector('#panel').getAnimations().length, null, { timeout: 6000 }).catch(() => {});
 }
 const shown = (page) => page.evaluate(() => Math.round(innerHeight - document.querySelector('#panel').getBoundingClientRect().top));
 

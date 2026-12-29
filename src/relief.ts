@@ -60,6 +60,8 @@ export function stopKm(day: Day): number[] {
 }
 
 export async function profileOf(day: Day): Promise<Profile> {
+  // Read before waiting for the heights: the plan can change in the meantime.
+  const ends = stopKm(day);
   const shape = day.stops.flatMap((s) => legShape(s.id));
   const cum = cumulative(shape);
   const total = cum.at(-1)!;
@@ -77,7 +79,6 @@ export async function profileOf(day: Day): Promise<Profile> {
   // A road cut into a slope wobbles between pixels, so take the middle of five.
   const height = raw.map((_, i) => raw.slice(Math.max(0, i - 2), i + 3).sort((a, b) => a - b)[Math.min(2, i, raw.length - 1 - i)]);
   const at = height.indexOf(Math.max(...height));
-  const ends = stopKm(day);
   // The same smoothed heights as the drawing, so that a stop can never be above the highest point.
   const heights = ends.map((k) => height[Math.round((k / (total / 1000)) * (POINTS - 1))]);
   return { km, height, pos, total: total / 1000, stops: day.stops.map((s, i) => ({ id: s.id, km: ends[i], height: heights[i] })), top: { km: km[at], height: height[at] } };

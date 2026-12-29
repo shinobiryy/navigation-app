@@ -183,7 +183,7 @@ h1 { font-size: 1.4rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywh
 
 #message {
   position: fixed; z-index: 4; left: 50%; transform: translateX(-50%); bottom: calc(var(--covered) + 124px); width: max-content; max-width: calc(100vw - 32px);
-  padding: 12px 20px; background: var(--ink); color: #fff; border-radius: 16px; box-shadow: 0 4px 16px #0004;
+  padding: 12px 20px; background: var(--ink); color: var(--panel); border-radius: 16px; box-shadow: 0 4px 16px #0004;
 }
 
 /* ---------- Admin ---------- */

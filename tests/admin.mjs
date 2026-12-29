@@ -367,6 +367,16 @@ try {
   await r.reload();
   await r.waitForSelector('.stops li');
   check('the last plan is kept on the phone', (await r.locator('.stops li').nth(2).innerText()).includes('Mangili'));
+  // A phone seeing the app for the first time gets the plan while the heights are still loading.
+  const late = await browser.newContext(phone);
+  const l = await late.newPage();
+  await l.route(/elevation-tiles/, async (x) => { await new Promise((go) => setTimeout(go, 2500)); await x.continue(); });
+  await l.goto(APP);
+  await l.waitForSelector('.read b');
+  const [heads, badges] = [await l.locator('.heads b').allInnerTexts(), await l.locator('.stops .badge').allInnerTexts()];
+  check('the height graph has the numbers of the live plan', heads.join() === badges.join() && heads[0] === '1', heads.join());
+  check('and the highest point is shown', (await l.locator('.facts').innerText()).includes('Highest'));
+  await late.close();
   }
   check('no sideways scrolling', await r.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   check('no script errors', ![...a.errors, ...r.errors].length, [...a.errors, ...r.errors].join('; '));
