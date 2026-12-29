@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -9,8 +9,8 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" type="image/png" href="./icon-192.png" />
     <link rel="apple-touch-icon" href="./icon-192.png" />
-    <script type="module" crossorigin src="./assets/index-C_c1RGVw.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-BjYzt-Bj.css">
+    <script type="module" crossorigin src="./assets/index-Cy3PVPjP.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CNV3Jd9Z.css">
   </head>
   <body>
     <div id="map" aria-label="Map"></div>
@@ -21,6 +21,7 @@
         <div id="turn-distance"></div>
         <div id="turn-text"></div>
       </div>
+      <div id="turn-then" hidden></div>
     </section>
 
     <main id="panel">
@@ -38,9 +39,15 @@
       </nav>
     </main>
 
+    <div id="strip"></div>
+
     <div id="tools">
+      <button id="layers" type="button" aria-label="Choose the map" aria-expanded="false" aria-controls="bases"></button>
+      <button id="tilt" type="button" aria-pressed="true" aria-label="Show the mountains in 3D">3D</button>
       <button id="locate" type="button" aria-label="Show my location"></button>
     </div>
+
+    <div id="bases" role="group" aria-label="Map" hidden></div>
 
     <div id="edge" aria-hidden="true"></div>
     <dialog id="admin" aria-label="Admin"></dialog>
