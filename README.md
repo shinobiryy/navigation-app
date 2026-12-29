@@ -25,6 +25,7 @@ The shared plan and the password are held by a small Cloudflare Worker in `serve
 
 The live site is the contents of `dist`, published on the `gh-pages` branch.
 
-Services (free, no uptime guarantee): map by OpenFreeMap, search by Photon, routes by the FOSSGIS Valhalla
+Services (free, no uptime guarantee): map by OpenFreeMap, heights by Terrain Tiles,
+satellite pictures by EOX (Sentinel-2 cloudless 2024, CC BY-NC-SA 4.0: non-commercial use only), search by Photon, routes by the FOSSGIS Valhalla
 server. Searches and the rider's position for a route are sent to them. Visited stops and saved places stay in the
 browser. There is no live traffic and no road closure information, and map data can be wrong, so follow road signs.

@@ -1,6 +1,6 @@
 const svg = (body: string, turn = 0) => {
   const t = document.createElement('template');
-  t.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${turn ? ` style="transform:rotate(${turn}deg)"` : ''}>${body}</svg>`;
+  t.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"${turn ? ` style="transform:rotate(${turn}deg)"` : ''}>${body}</svg>`;
   return t.content.firstElementChild as SVGElement;
 };
 
@@ -30,6 +30,10 @@ export function stepIcon(type: number): SVGElement {
 }
 
 export const icons = {
+  play: () => svg('<path d="M8 5.500v13l10.500-6.500z" fill="currentColor"/>'),
+  pause: () => svg('<path d="M8.500 6v12M15.500 6v12" stroke-width="3.500"/>'),
+  voice: () => svg('<path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.500 4.500 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/>'),
+  layers: () => svg('<path d="M12 4 3.500 8.500 12 13l8.500-4.500zM4 12.500l8 4.200 8-4.200M4 16.300l8 4.200 8-4.200"/>'),
   close: () => svg('<path d="M6 6l12 12M18 6 6 18"/>'),
   edit: () => svg('<path d="M4 20l1-4.500L16 4.500l3.500 3.500L8.500 19 4 20zM13.500 7l3.500 3.500"/>'),
   grip: () => svg('<path d="M5 9h14M5 15h14"/>'),

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -19,6 +19,7 @@
         <div id="turn-distance"></div>
         <div id="turn-text"></div>
       </div>
+      <div id="turn-then" hidden></div>
     </section>
 
     <main id="panel">
@@ -36,9 +37,15 @@
       </nav>
     </main>
 
+    <div id="strip"></div>
+
     <div id="tools">
+      <button id="layers" type="button" aria-label="Choose the map" aria-expanded="false" aria-controls="bases"></button>
+      <button id="tilt" type="button" aria-pressed="true" aria-label="Show the mountains in 3D">3D</button>
       <button id="locate" type="button" aria-label="Show my location"></button>
     </div>
+
+    <div id="bases" role="group" aria-label="Map" hidden></div>
 
     <div id="edge" aria-hidden="true"></div>
     <dialog id="admin" aria-label="Admin"></dialog>

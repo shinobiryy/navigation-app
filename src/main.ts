@@ -1,9 +1,5 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
-import '@fontsource/barlow/latin-400.css';
-import '@fontsource/barlow/latin-500.css';
-import '@fontsource/barlow/latin-600.css';
-import '@fontsource/barlow/latin-700.css';
-import '@fontsource/barlow-condensed/latin-600.css';
+import '@fontsource-variable/google-sans';
 import './style.css';
 import { AttributionControl, LngLatBounds, Map as MapView, Marker, setWorkerUrl, type GeoJSONSource } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
@@ -21,8 +17,20 @@ import { loadPlan, watchPlan, type Plan } from './sync';
 import { setUpAdmin } from './admin';
 import { face } from './face';
 import { MAP_STYLE } from './route-editor';
+import { addBases, profileOf, setTilt, showBase, type Base, type Profile } from './relief';
+import { openTour, tourSeconds } from './tour';
+import { makeProfile } from './profile';
 
 setWorkerUrl(workerUrl);
+
+// Light or dark, as the phone is set. It can change on its own at night, while the app is open.
+const night = matchMedia('(prefers-color-scheme: dark)');
+const setTheme = () => {
+  document.documentElement.dataset.theme = night.matches ? 'dark' : 'light';
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', night.matches ? '#0a100e' : '#0b5d4e');
+};
+setTheme();
+night.addEventListener('change', setTheme);
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const panel = $('panel');
@@ -62,6 +70,8 @@ const timeAt = (d: Day, minutes: number, text = clockText) => (timesKnown(d) ? t
 let route: Route | null = null;
 let routeError = '';
 let fix: Fix | null = null;
+/** Metres per second from the phone, or null when it cannot tell. */
+let speed: number | null = null;
 let locationProblem = '';
 
 // ---------- Messages ----------
@@ -81,23 +91,44 @@ const explain = (e: unknown) => {
 
 // ---------- Map ----------
 
+const DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark';
+const isDark = () => document.documentElement.dataset.theme === 'dark';
+/** On a phone the map is too low for a tilted view of a whole day, so there it starts flat. */
+let base: Base = 'terrain';
+try {
+  const kept = localStorage.getItem('navigation-app.map');
+  if (kept === 'satellite' || kept === 'map') base = kept;
+} catch {
+  // Storage is blocked. The usual map is shown.
+}
+let touring = false;
+/** The flight always starts on satellite pictures. While riding they are too blurry for streets, so the drawn map is used. */
+const drawBase = () => showBase(map, view === 'nav' && base === 'satellite' ? 'map' : base, isDark());
+let tilted = matchMedia('(min-width: 760px)').matches;
 const map = new MapView({
   container: 'map',
-  style: MAP_STYLE,
+  style: isDark() ? DARK_STYLE : MAP_STYLE,
+  maxPitch: 65,
   bounds: [[119.9, 14.4], [121.9, 17.3]],
   maxBounds: [[PHILIPPINES[0] - 5, PHILIPPINES[1] - 5], [PHILIPPINES[2] + 5, PHILIPPINES[3] + 5]],
   attributionControl: false,
 });
 map.addControl(new AttributionControl({ compact: true, customAttribution: 'Search: Photon | Routes: Valhalla, FOSSGIS' }), 'bottom-right');
 
+// The sources fold into the (i) button after a while, because they cover much of a small map.
+setTimeout(() => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'), 6000);
+
 let mapReady = false;
-map.on('load', () => {
+map.on('style.load', () => {
   mapReady = true;
+  addBases(map, isDark());
+  drawBase();
+  setTilt(map, touring || tilted);
   map.addSource('plan', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addSource('route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   const layout = { 'line-cap': 'round', 'line-join': 'round' } as const;
-  map.addLayer({ id: 'plan-edge', type: 'line', source: 'plan', layout, paint: { 'line-color': '#ffffff', 'line-width': 8 } });
-  map.addLayer({ id: 'plan-line', type: 'line', source: 'plan', filter: ['!', ['get', 'approach']], layout, paint: { 'line-color': ['get', 'color'], 'line-width': 5 } });
+  map.addLayer({ id: 'plan-edge', type: 'line', source: 'plan', layout, paint: { 'line-color': isDark() ? '#06110d' : '#ffffff', 'line-width': 9 } });
+  map.addLayer({ id: 'plan-line', type: 'line', source: 'plan', filter: ['!', ['get', 'approach']], layout, paint: { 'line-color': ['get', isDark() ? 'bright' : 'color'], 'line-width': 5 } });
   map.addLayer({ id: 'approach-line', type: 'line', source: 'plan', filter: ['get', 'approach'], layout, paint: { 'line-color': '#1657d9', 'line-width': 4, 'line-dasharray': [0.5, 2] } });
   map.addLayer({ id: 'route-edge', type: 'line', source: 'route', layout, paint: { 'line-color': '#ffffff', 'line-width': 11 } });
   map.addLayer({ id: 'route-line', type: 'line', source: 'route', layout, paint: { 'line-color': '#1657d9', 'line-width': 7 } });
@@ -130,19 +161,21 @@ function drawRoute() {
 }
 
 const DAY_COLORS = ['#0b7a5e', '#b5460f', '#6a3fb5', '#a3245f'];
+const DAY_BRIGHT = ['#5fd3ab', '#ff9d61', '#c3a2ff', '#ff94bd'];
 const dayColor = (i: number) => DAY_COLORS[i % DAY_COLORS.length];
 const makeMarkers = () => STOPS.map((stop, i) => {
-  const element = h('button', { type: 'button', class: 'stop-pin', 'aria-label': `Stop ${i + 1}: ${stop.name}`, onclick: (e: Event) => {
+  const element = h('button', { type: 'button', class: 'stop-pin sign-pin', 'aria-label': `Stop ${i + 1}: ${stop.name}`, onclick: (e: Event) => {
     e.stopPropagation();
     if (view === 'home' && !pickingStart || view === 'place') openStop(stop);
   } }, String(i + 1));
-  element.style.background = dayColor(dayOf(stop));
-  return new Marker({ element }).setLngLat(stop.pos);
+  element.style.setProperty('--day', dayColor(dayOf(stop)));
+  return new Marker({ element, anchor: 'bottom' }).setLngLat(stop.pos);
 });
 let stopMarkers = makeMarkers();
 
 /** The chosen day's roads and stops. Hidden while a single route is on the map. */
 function drawPlan() {
+  if (mapReady) drawBase();
   const show = view === 'home' || view === 'place';
   STOPS.forEach((stop, i) => {
     if (show && dayOf(stop) === day) stopMarkers[i].addTo(map);
@@ -151,7 +184,7 @@ function drawPlan() {
   });
   if (!mapReady) return;
   const line = (coordinates: LngLat[], isApproach: boolean) => ({
-    type: 'Feature' as const, properties: { approach: isApproach, color: dayColor(day) }, geometry: { type: 'LineString' as const, coordinates },
+    type: 'Feature' as const, properties: { approach: isApproach, color: dayColor(day), bright: DAY_BRIGHT[day % DAY_BRIGHT.length] }, geometry: { type: 'LineString' as const, coordinates },
   });
   const lines = show ? DAYS[day].stops.filter((s) => legTo(s.id)).map((s) => line(legShape(s.id), false)) : [];
   if (show && day === 0 && approach) lines.push(line(approach.shape, true));
@@ -165,16 +198,145 @@ function fitDay() {
   const bounds = new LngLatBounds();
   for (const s of DAYS[day].stops) for (const p of [s.pos, ...legShape(s.id)]) bounds.extend(p);
   if (day === 0 && approach) for (const p of approach.shape) bounds.extend(p);
-  map.fitBounds(bounds, { padding: clearSpace(), duration: 700 });
+  map.fitBounds(bounds, { padding: clearSpace(), duration: 700, pitch: tilted ? 42 : 0, bearing: 0 });
 }
 
 const wide = matchMedia('(min-width: 760px)');
+
+// ---------- Height of the road ----------
+
+const roadDot = new Marker({ element: h('div', { class: 'road-dot' }) });
+const profile = makeProfile((pos) => showMarker(roadDot, pos));
+const profiles = new Map<string, Profile>();
+let profileKey = '';
+const keyOf = (d: Day) => d.stops.map((s) => legTo(s.id)?.key ?? s.id).join();
+/** The stop closest to the highest point, when the road there is really near it. */
+function topStop(p: Profile) {
+  const s = p.stops.reduce((a, b) => (Math.abs(b.km - p.top.km) < Math.abs(a.km - p.top.km) ? b : a));
+  return Math.abs(s.km - p.top.km) < 8 ? `near ${STOPS.find((x) => x.id === s.id)?.name}` : `at ${Math.round(p.top.km)} km`;
+}
+async function profileFor(d: Day) {
+  const key = keyOf(d);
+  if (!profiles.has(key)) profiles.set(key, await profileOf(d));
+  return profiles.get(key)!;
+}
+async function showProfile() {
+  const d = DAYS[day];
+  const key = keyOf(d);
+  if (key === profileKey) return;
+  profileKey = key;
+  profile.show(null);
+  try {
+    await profileFor(d);
+  } catch (e) {
+    console.warn(e);
+    if (key === profileKey) {
+      profile.show(null, 1, '', 'Could not load. The rest of the app still works.');
+      profileKey = '';
+    }
+    return;
+  }
+  if (key !== profileKey) return;
+  const p = profiles.get(key)!;
+  profile.show(p, STOPS.indexOf(d.stops[0]) + 1, topStop(p));
+  refreshTimes();
+}
+const metresUp = (m: number) => `${(Math.round(m / 10) * 10).toLocaleString('en-US')} m`;
+function placeProfile() {
+  profile.root.classList.toggle('in-strip', wide.matches);
+  $('strip').hidden = !(wide.matches && view === 'home' && !pickingStart && tab !== 'people');
+  if (wide.matches) $('strip').replaceChildren(profile.root);
+  profile.root.style.setProperty('--road', isDark() ? DAY_BRIGHT[day % DAY_BRIGHT.length] : dayColor(day));
+}
+wide.addEventListener('change', () => showHome());
+
+// ---------- Which map ----------
+
+const baseBox = $('bases');
+const layersButton = $('layers');
+layersButton.append(icons.layers());
+function openBases(open: boolean) {
+  baseBox.hidden = !open;
+  layersButton.setAttribute('aria-expanded', String(open));
+}
+function setBase(next: Base) {
+  base = next;
+  for (const b of baseBox.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.base === base));
+  if (mapReady) drawBase();
+}
+for (const [id, name] of [['satellite', 'Satellite'], ['terrain', 'Terrain'], ['map', 'Map']] as [Base, string][]) {
+  baseBox.append(h('button', { type: 'button', 'data-base': id, 'aria-pressed': String(id === base), onclick: () => {
+    setBase(id);
+    try {
+      localStorage.setItem('navigation-app.map', id);
+    } catch {
+      // Storage is blocked. The choice lasts until the page closes.
+    }
+    openBases(false);
+    layersButton.focus();
+  } }, h('img', { src: `./map-${id}.jpg`, alt: '', width: 72, height: 72 }), name));
+}
+layersButton.addEventListener('click', () => openBases(!!baseBox.hidden));
+document.addEventListener('pointerdown', (e) => {
+  if (!baseBox.hidden && !(e.target as Element).closest('#bases, #layers')) openBases(false);
+});
+document.addEventListener('keydown', (e) => e.key === 'Escape' && !baseBox.hidden && (openBases(false), layersButton.focus()));
+
+// ---------- Flight over the ride ----------
+
+function startTour() {
+  const was = { base, tilted, day };
+  touring = true;
+  openBases(false);
+  if (!folded) panel.inert = true;
+  setBase('satellite');
+  if (mapReady) setTilt(map, true);
+  me.remove();
+  openTour({
+    map, days: DAYS, profile: (i) => profileFor(DAYS[i]), color: dayColor,
+    rows: (i) => timetable(DAYS[i]).rows,
+    time: (i, minutes) => timeAt(DAYS[i], minutes, shortClock),
+    showDay: (i) => {
+      day = i;
+      drawPlan();
+    },
+    closed: () => {
+      touring = false;
+      panel.inert = false;
+      day = was.day;
+      setBase(was.base);
+      setTilt(map, was.tilted);
+      if (fix) showMarker(me, fix.pos);
+      showHome();
+      fitDay();
+      document.querySelector<HTMLElement>('.fly')?.focus({ preventScroll: true });
+    },
+  });
+}
+
+const tiltButton = $('tilt');
+tiltButton.setAttribute('aria-pressed', String(tilted));
+tiltButton.addEventListener('click', () => {
+  tilted = !tilted;
+  tiltButton.setAttribute('aria-pressed', String(tilted));
+  if (mapReady) setTilt(map, tilted);
+  if (view === 'home') fitDay();
+  else map.easeTo({ pitch: tilted ? 42 : 0 });
+});
+// The map, the road and the panel change together with the light or dark look.
+new MutationObserver(() => {
+  mapReady = false;
+  map.setStyle(isDark() ? DARK_STYLE : MAP_STYLE);
+  placeProfile();
+  profile.draw();
+}).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
 /** Keeps the part of the map we care about clear of the panel. */
 function clearSpace() {
   // Sizes, not positions: the panel may still be sliding.
   return wide.matches
-    ? { top: 60, bottom: 60, right: 60, left: panel.offsetLeft + panel.offsetWidth + 50 }
-    : { top: 60, left: 40, right: 40, bottom: Math.min((isFolded() ? BAR : panel.offsetHeight) + 70, innerHeight * 0.7) };
+    ? { top: 80, bottom: (view === 'home' ? $('strip').offsetHeight : 0) + 50, right: 90, left: panel.offsetLeft + panel.offsetWidth + 50 }
+    : { top: 62, left: 40, right: 76, bottom: Math.min((isFolded() ? BAR : panel.offsetHeight) + 26, innerHeight * 0.7) };
 }
 
 function fitRoute() {
@@ -189,17 +351,19 @@ function goTo(pos: LngLat, zoom = 15.5) {
   const s = clearSpace();
   map.easeTo({
     center: pos,
-    zoom: Math.max(zoom, map.getZoom()),
+    zoom: base === 'satellite' ? Math.min(zoom, 14) : Math.max(zoom, map.getZoom()),
     offset: [(s.left - s.right) / 2, (s.top - s.bottom) / 2],
     duration: 700,
   });
 }
 
 function measureCovered() {
-  const covered = wide.matches || view === 'nav' ? '0px' : isFolded() ? 'var(--bar)' : `${panel.offsetHeight}px`;
+  const covered = wide.matches || view === 'nav' ? `${$('strip').hidden || view === 'nav' ? 0 : $('strip').offsetHeight + 12}px` : isFolded() ? 'var(--bar)' : `${panel.offsetHeight}px`;
   document.documentElement.style.setProperty('--covered', covered);
 }
-new ResizeObserver(measureCovered).observe(panel);
+const sizes = new ResizeObserver(measureCovered);
+sizes.observe(panel);
+sizes.observe($('strip'));
 wide.addEventListener('change', measureCovered);
 
 // ---------- Folding the panel away ----------
@@ -207,7 +371,7 @@ wide.addEventListener('change', measureCovered);
 /** Height of the bar left on screen, without the phone's own bottom edge. Same as --bar in the styles. */
 const BAR = 64;
 let folded = false;
-const canFold = () => view === 'home' && !pickingStart;
+const canFold = () => view === 'home' && !pickingStart && !touring;
 const isFolded = () => folded && canFold();
 
 function showFold() {
@@ -293,9 +457,10 @@ function watchLocation() {
     (p) => {
       const first = !fix;
       fix = { pos: [p.coords.longitude, p.coords.latitude], accuracy: p.coords.accuracy };
+      speed = p.coords.speed;
       locationProblem = '';
       if (view === 'nav') return follow();
-      showMarker(me, fix.pos);
+      if (!touring) showMarker(me, fix.pos);
       followStart();
       if (first && view === 'route' && !start && !route) loadRoute();
     },
@@ -321,7 +486,7 @@ function setLead(km: number, seconds: number) {
 }
 /** Draws the times again where they are on screen, keeping the reader's place. */
 function refreshTimes() {
-  if (pull?.active) return;
+  if (pull?.active || touring) return;
   const at = content.scrollTop;
   if (view === 'home' && !pickingStart && tab !== 'people') renderHome();
   else if (view === 'place') renderPlace();
@@ -434,6 +599,9 @@ function setView(next: View) {
   $('tabs').hidden = next !== 'home' || pickingStart;
   for (const b of $('tabs').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
   drawPlan();
+  placeProfile();
+  if (next === 'home') showProfile();
+  else showMarker(roadDot, null);
   showFold();
   $('turn').hidden = next !== 'nav';
   locateButton.replaceChildren(icons.locate());
@@ -491,10 +659,10 @@ const legText = (km: number, seconds: number) => `${Math.round(km)} km, ${format
 const stayText = (stop: Stop) => (stop.stay ? `Stay ${formatDuration(stop.stay * 60)}` : '');
 const shortClock = (minutes: number) => clockText(minutes).replace(/ \(.*/, '');
 function stayChip(r: Row, last: boolean) {
-  return r.stop.stay > 0 && h('small', { class: 'stay' }, icons.clock(), stayText(r.stop) + (last || (!lead && STOPS.indexOf(r.stop) < DAYS[0].stops.length) ? '' : `, leave ${shortClock(r.leave)}`));
+  return r.stop.stay > 0 && h('small', { class: 'stay' }, stayText(r.stop) + (last || (!lead && STOPS.indexOf(r.stop) < DAYS[0].stops.length) ? '' : `, leave ${shortClock(r.leave)}`));
 }
 const daySummary = (d: Day, km: number, ride: number, end: number) => h('dl', { class: 'facts' },
-  ...[['Distance', `${Math.round(km)} km`], ['Riding', formatDuration(Math.round(ride / 300) * 300)], ['Ends about', timeAt(d, end, shortClock)]]
+  ...[['Distance', `${Math.round(km)} km`], ['Riding', formatDuration(Math.round(ride / 300) * 300)], ...(profiles.has(keyOf(d)) ? [['Highest', metresUp(profiles.get(keyOf(d))!.top.height)]] : []), ['Ends about', timeAt(d, end, shortClock)]]
     .map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value))));
 /** Gives an element the colour of a day, for its badges and road. */
 function inDayColor<T extends HTMLElement>(element: T, i: number): T {
@@ -505,14 +673,17 @@ function inDayColor<T extends HTMLElement>(element: T, i: number): T {
 const noStart = 'Turn on location to see arrival times. They count from where you are.';
 function renderRide() {
   const next = nextStop();
-  const { rows } = timetable(DAYS[day]);
+  const { rows, km, ride, end } = timetable(DAYS[day]);
   content.replaceChildren(
-    dayButtons(),
     next
       ? h('div', { class: 'next' },
           h('div', {}, h('small', {}, `${done.length ? 'Next stop' : 'First stop'}, ${timeAt(DAYS[dayOf(next)], timetable(DAYS[dayOf(next)]).rows.find((r) => r.stop === next)!.arrive, shortClock)}`.replace(', –', '')), h('strong', {}, next.name)),
           h('button', { type: 'button', class: 'primary', onclick: () => goToStop(next) }, 'Go'))
       : h('p', { class: 'note' }, 'All stops are done. Welcome home!'),
+    h('button', { type: 'button', class: 'fly', onclick: startTour }, icons.play(), h('span', {}, 'Fly over the ride'), h('small', {}, `${Math.round(tourSeconds(DAYS) / 60)} min`)),
+    dayButtons(),
+    wide.matches ? '' : profile.root,
+    daySummary(DAYS[day], km, ride, end),
     timesKnown(DAYS[day]) ? '' : h('p', { class: 'note' }, approachNote || (fix ? 'Working out your arrival times…' : noStart)),
     inDayColor(h('ol', { class: 'stops' }, ...rows.map((r) => {
       const { stop, number, leg, seconds, arrive } = r;
@@ -573,6 +744,7 @@ function renderPeople() {
       ? h('p', { class: 'detail' }, `${PEOPLE.length} on this ride`)
       : h('p', { class: 'note' }, 'Nobody has been added yet.'),
     h('ul', { class: 'people' }, ...PEOPLE.map((p) => h('li', {}, face(p), h('span', {}, p.name)))),
+    h('button', { type: 'button', class: 'wide-link admin-link', onclick: () => admin.open() }, icons.edit(), 'Edit the ride (admin)'),
   );
 }
 
@@ -615,6 +787,7 @@ function renderPlace() {
   const stop = stopFor(target)!;
   const isDone = done.includes(stop.id);
   const info = timetable(DAYS[dayOf(stop)]).rows.find((r) => r.stop === stop)!;
+  const up = profiles.get(keyOf(DAYS[dayOf(stop)]))?.stops.find((s) => s.id === stop.id)?.height;
   content.replaceChildren(
     h('div', { class: 'ends' },
       h('button', { type: 'button', class: 'round', 'aria-label': 'Back', onclick: () => {
@@ -625,7 +798,7 @@ function renderPlace() {
     h('p', { class: 'detail' }, stop.detail),
     stop.note ? h('p', { class: 'memo' }, stop.note) : '',
     inDayColor(h('p', { class: 'where' }, h('b', { class: 'badge' }, String(info.number)), DAYS[dayOf(stop)].title, h('span', {}, dateText(DAYS[dayOf(stop)].date, 'short'))), dayOf(stop)),
-    h('dl', { class: 'facts' }, ...[['Arrive', timeAt(DAYS[dayOf(stop)], info.arrive, shortClock)], ['Stay', stop.stay ? formatDuration(stop.stay * 60) : 'No stop'], ['Leave', stop === DAYS[dayOf(stop)].stops.at(-1) ? 'Day ends' : timeAt(DAYS[dayOf(stop)], info.leave, shortClock)]]
+    h('dl', { class: 'facts' }, ...[['Arrive', timeAt(DAYS[dayOf(stop)], info.arrive, shortClock)], ['Stay', stop.stay ? formatDuration(stop.stay * 60) : 'No stop'], ['Leave', stop === DAYS[dayOf(stop)].stops.at(-1) ? 'Day ends' : timeAt(DAYS[dayOf(stop)], info.leave, shortClock)], ...(up === undefined ? [] : [['Height', metresUp(up)]])]
       .map(([name, value]) => h('div', {}, h('dt', {}, name), h('dd', {}, value)))),
     ...(stop.plans ?? []).map((p) => h('p', { class: 'detail' }, `On the way: ${p.title}, ${formatDuration(p.minutes * 60)}`)),
     h('div', { class: 'actions' },
@@ -834,12 +1007,29 @@ function renderProgress() {
   $('turn-icon').replaceChildren(stepIcon(p.step.type));
   $('turn-distance').textContent = formatDistance(p.metresToStep);
   $('turn-text').textContent = p.step.text;
+  const then = route!.steps[route!.steps.indexOf(p.step) + 1];
+  $('turn-then').hidden = !then;
+  if (then) $('turn-then').replaceChildren(h('span', {}, 'Then'), stepIcon(then.type));
   content.replaceChildren(
     h('div', { class: 'summary' },
+      gauge(speed),
       h('div', {}, h('strong', {}, formatDuration(p.secondsLeft)), h('span', {}, `${formatDistance(Math.max(10, p.metresLeft))}, arrive ${arriveAt(p.secondsLeft)}`), plannedLine(p.secondsLeft)),
       h('button', { type: 'button', class: 'stop', onclick: stopNavigation }, 'End'),
     ),
   );
+}
+
+/** A speedometer to 100 km/h. Empty while the phone does not know the speed. */
+function gauge(metresPerSecond: number | null) {
+  const kmh = metresPerSecond === null || Number.isNaN(metresPerSecond) ? null : Math.max(0, Math.round(metresPerSecond * 3.6));
+  const box = h('div', { class: 'gauge', role: 'img', 'aria-label': kmh === null ? 'Speed not known' : `${kmh} kilometres per hour` }, h('b', {}, kmh === null ? '–' : String(kmh)), h('small', {}, 'km/h'));
+  const ticks = Array.from({ length: 21 }, (_, i) => {
+    const a = ((-215 + i * 12.5) * Math.PI) / 180;
+    const inner = 41;
+    return `<path d="M${50 + inner * Math.cos(a)} ${50 + inner * Math.sin(a)}L${50 + 46 * Math.cos(a)} ${50 + 46 * Math.sin(a)}" class="${kmh !== null && i * 5 <= kmh ? 'on' : ''}"/>`;
+  }).join('');
+  box.insertAdjacentHTML('afterbegin', `<svg viewBox="0 0 100 100" aria-hidden="true">${ticks}</svg>`);
+  return box;
 }
 
 /** `planNote` is set when the admin changed the ride, which must not wait for the usual pause. */
@@ -898,6 +1088,8 @@ function applyPlan(plan: Plan) {
   const firstKey = leadKey();
   const firstPos = STOPS[0].pos.join();
   for (const m of stopMarkers) m.remove();
+  // The flight was worked out from the old plan.
+  document.querySelector<HTMLElement>('.tour-close')?.click();
   setPlan(plan.days, plan.legs, plan.people);
   stopMarkers = makeMarkers();
   day = Math.min(day, DAYS.length - 1);
@@ -940,7 +1132,7 @@ function applyPlan(plan: Plan) {
   say('The ride plan was updated.');
 }
 
-setUpAdmin({ version: () => planVersion, near: () => fix?.pos ?? null, lead: () => lead, dayColor });
+const admin = setUpAdmin({ version: () => planVersion, near: () => fix?.pos ?? null, lead: () => lead, dayColor });
 showHome();
 fitDay();
 watchLocation();

@@ -801,4 +801,5 @@ export function setUpAdmin(app: App) {
       say(e instanceof RoadError ? e.message : 'Something went wrong. Your changes are still here, so try again.', true);
     }
   }
+  return { open };
 }

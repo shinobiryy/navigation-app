@@ -106,7 +106,10 @@ try {
   if (part === 'edit') {
   await swipe(a, 200, 600, 0, -150);
   check('scrolling does not open the admin panel', !(await isOpen(a)));
-  await swipe(a, 60, 560, 200);
+  // On a stop: sideways on the height graph moves along the road instead.
+  await a.locator('.stops li').first().scrollIntoViewIfNeeded();
+  const onStop = await a.locator('.stops li button').first().boundingBox();
+  await swipe(a, 60, onStop.y + 20, 200);
   check('swiping right on the panel opens it, without pressing the stop', (await isOpen(a)) && (await a.locator('body').getAttribute('data-view')) === 'home');
   await a.getByRole('button', { name: 'Close', exact: true }).click();
   await swipe(a, 10, 150, 200);
