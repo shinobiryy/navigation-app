@@ -42,8 +42,22 @@ describe('the ride plan', () => {
     const at = (t: string) => hasLeft(day, Date.parse(`${t}:00+08:00`));
     expect([at('2027-01-15T01:59'), at('2027-01-15T02:00'), at('2027-01-16T02:00')]).toEqual([false, true, false]);
   });
+  it('leaves the first stop at the time to leave, when the rider was already there', () => {
+    const lead = { km: 9, seconds: 1800, leave: 300, arrived: 330 };
+    const at = (depart: string) => timetable({ ...DAYS[0], depart }, lead).rows;
+    expect([at('05:00')[0].arrive, at('05:00')[0].leave]).toEqual([330, 330 + DAYS[0].stops[0].stay]);
+    expect([at('06:12')[0].arrive, at('06:12')[0].leave]).toEqual([330, 372]);
+    expect(at('06:12')[1].arrive).toBeCloseTo(372 + legTo('san-nicolas')!.seconds / 60);
+  });
+  it('can try out a road that is not saved', () => {
+    const usual = timetable(DAYS[0]);
+    const tried = timetable(DAYS[0], null, (s) => (s.id === 'aritao' ? { ...legTo(s.id)!, km: legTo(s.id)!.km + 10, seconds: legTo(s.id)!.seconds + 1200 } : legTo(s.id)));
+    expect(tried.km - usual.km).toBeCloseTo(10);
+    expect(tried.end - usual.end).toBeCloseTo(20);
+  });
+  it('writes a known time to the minute', () => expect(clockText(372, 1)).toBe('6:12 AM'));
   it('writes clock times', () => {
-    expect([0, 303, 720, 1439, 1500, -30].map(clockText)).toEqual(['12:00 AM', '5:05 AM', '12:00 PM', '12:00 AM (next day)', '1:00 AM (next day)', '11:30 PM (day before)']);
+    expect([0, 303, 720, 1439, 1500, -30].map((m) => clockText(m))).toEqual(['12:00 AM', '5:05 AM', '12:00 PM', '12:00 AM (next day)', '1:00 AM (next day)', '11:30 PM (day before)']);
   });
 });
 

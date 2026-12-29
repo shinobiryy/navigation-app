@@ -246,6 +246,31 @@ h1 { font-size: 1.4rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywh
 #admin canvas { display: block; width: 240px; height: 240px; margin: 8px auto; border-radius: 50%; touch-action: none; cursor: grab; background: var(--fill); }
 #admin input[type='range'] { padding: 0; border: 0; accent-color: var(--brand); }
 #admin input[type='file'] { height: auto; padding: 12px 14px; }
+#admin .tick { display: inline-flex; align-items: center; gap: 12px; min-height: 48px; padding: 4px 0; cursor: pointer; }
+#admin .tick input { width: 26px; height: 26px; margin: 0; flex: none; accent-color: var(--brand); }
+#admin .tick:has(:disabled), #admin label:has(> input:disabled) { opacity: .6; }
+#admin .route-button { width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--tint); color: var(--brand); }
+
+/* The map for dragging the road to another way. */
+#route-editor { position: fixed; inset: 0; margin: 0; width: 100vw; max-width: none; height: 100dvh; max-height: none; border: 0; padding: 0; color: var(--ink); background: #fff; }
+#route-editor[open] { display: flex; flex-direction: column; }
+#route-editor header { padding: calc(12px + env(safe-area-inset-top)) 20px 10px; }
+#route-editor header p { color: var(--soft); font-size: .95rem; }
+#route-editor .route-map { flex: 1; min-height: 0; }
+#route-editor .maplibregl-ctrl-bottom-right { bottom: 0; }
+#route-editor footer { padding: 4px 16px calc(12px + env(safe-area-inset-bottom)); box-shadow: 0 -2px 14px #0b2a221f; }
+#route-editor footer > div, #route-editor footer > dl { max-width: 520px; margin-inline: auto; }
+#route-editor .status { min-height: 1.4em; text-align: center; }
+#route-editor .error { color: var(--stop); }
+#route-editor .actions { flex-wrap: nowrap; padding-top: 6px; }
+#route-editor .actions button { flex: 1; min-height: 52px; border-radius: 26px; }
+#route-editor button:disabled { opacity: .5; cursor: default; }
+#route-editor .stop-pin { pointer-events: none; }
+/* Bigger to touch than it looks. */
+.handle { width: 44px; height: 44px; padding: 0; display: grid; place-items: center; cursor: grab; touch-action: none; }
+.handle::before { content: ''; width: 18px; height: 18px; border-radius: 50%; background: #fff; border: 4px solid var(--day); box-shadow: 0 1px 5px #0007; }
+.handle.fixed::before { width: 26px; height: 26px; background: var(--amber); border-color: #2b1f00; }
+
 #admin .danger, #admin .error { color: var(--stop); }
 #admin .status { padding: 0 0 8px; }
 #admin .status:empty { display: none; }

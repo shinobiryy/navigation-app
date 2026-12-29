@@ -14,7 +14,7 @@ export interface Place {
 /** An error whose message is written for the person using the app. */
 export class FriendlyError extends Error {}
 
-async function getJson(service: string, url: string, init: RequestInit, signal: AbortSignal) {
+async function getJson(service: string, url: string, init: RequestInit, signal: AbortSignal, again = false): Promise<{ ok: boolean; body: any }> {
   let res: Response;
   try {
     res = await fetch(url, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) });
@@ -25,6 +25,11 @@ async function getJson(service: string, url: string, init: RequestInit, signal: 
         ? 'You are offline. Connect to the internet and try again.'
         : `The ${service} service did not respond. Try again in a moment.`,
     );
+  }
+  if (res.status === 429 && again) {
+    await new Promise((r) => setTimeout(r, 1500));
+    signal.throwIfAborted();
+    return getJson(service, url, init, signal);
   }
   if (res.status === 429) throw new FriendlyError(`The free ${service} service is busy. Wait a minute, then try again.`);
   const body = await res.json().catch(() => null);
@@ -80,6 +85,7 @@ async function findPart(from: LngLat, to: LngLat, signal: AbortSignal) {
       }),
     },
     signal,
+    true, // A road through several points is several requests, which can be too quick for the free server.
   );
   if (!ok || !body?.trip) {
     if (body?.error_code === 154) throw new FriendlyError('That is more than 200 km away, which is too far for one route. Pick a closer stop, or try again when you are nearer.');

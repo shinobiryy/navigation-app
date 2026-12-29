@@ -46,6 +46,8 @@ export interface Lead {
   seconds: number;
   /** Minutes after midnight when it began, if that was later than planned. */
   leave?: number;
+  /** Minutes after midnight when the rider really reached the first stop. */
+  arrived?: number;
 }
 
 /** Minutes since midnight in the Philippines at the start of the day's date. */
@@ -56,15 +58,19 @@ export function hasLeft(day: Day, now: number): boolean {
   return late >= 0 && late < 1440;
 }
 
-/** Pass `lead` for day 1 only. The other days start from the last stop of the day before. */
-export function timetable(day: Day, lead: Lead | null = null): { rows: Row[]; km: number; ride: number; end: number } {
+/**
+ * Pass `lead` for day 1 only. The other days start from the last stop of the day before.
+ * `roadTo` lets the admin panel try out roads that are not saved yet.
+ */
+export function timetable(day: Day, lead: Lead | null = null, roadTo: (stop: Stop) => Leg | null = (s) => legTo(s.id)): { rows: Row[]; km: number; ride: number; end: number } {
   const [hour, minute] = day.depart.split(':').map(Number);
-  let clock = hour * 60 + minute;
+  const depart = hour * 60 + minute;
+  let clock = depart;
   let km = lead?.km ?? 0;
   let ride = lead?.seconds ?? 0;
-  if (lead) clock = Math.max(clock, lead.leave ?? 0) + lead.seconds / 60;
-  const rows = day.stops.map((stop) => {
-    const leg = legTo(stop.id);
+  if (lead) clock = lead.arrived ?? Math.max(clock, lead.leave ?? 0) + lead.seconds / 60;
+  const rows = day.stops.map((stop, i) => {
+    const leg = roadTo(stop);
     const seconds = leg ? (stop.ride !== undefined ? stop.ride * 60 : leg.seconds) : 0;
     if (leg) {
       km += leg.km;
@@ -72,15 +78,16 @@ export function timetable(day: Day, lead: Lead | null = null): { rows: Row[]; km
       clock += seconds / 60 + planMinutes(stop);
     }
     const arrive = clock;
-    clock += stop.stay;
+    // "Leave now", ticked after this rider reached the first stop, means leaving that stop.
+    clock = !i && lead?.arrived !== undefined && depart > lead.arrived ? depart : clock + stop.stay;
     return { stop, number: STOPS.indexOf(stop) + 1, leg, seconds, arrive, leave: clock };
   });
   return { rows, km, ride, end: rows[rows.length - 1].arrive };
 }
 
-/** Estimates are rounded to five minutes so they do not look more exact than they are. */
-export function clockText(minutes: number): string {
-  const m = Math.round(minutes / 5) * 5;
+/** Estimates are rounded to five minutes so they do not look more exact than they are. Pass 1 for a time that is known. */
+export function clockText(minutes: number, step = 5): string {
+  const m = Math.round(minutes / step) * step;
   const inDay = ((m % 1440) + 1440) % 1440;
   const h = Math.floor(inDay / 60);
   const text = `${h % 12 || 12}:${String(inDay % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;

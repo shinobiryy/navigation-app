@@ -6,6 +6,7 @@ Expressways are never used.
 ## Changing the ride
 
 Swipe right in the app and enter the admin password to edit stops, notes, plans between stops, times and attendees.
+"Change the route on the map" lets you drag the road another way, and "Leave now" starts a day at the moment you save.
 Saving updates every open phone at once. Names and photos of attendees are on the plan server, never in this repository.
 
 The shared plan and the password are held by a small Cloudflare Worker in `server/`. The password is the secret

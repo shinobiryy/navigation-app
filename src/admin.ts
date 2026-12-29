@@ -3,16 +3,20 @@ import { h } from './dom';
 import { icons } from './icons';
 import { formatDuration, legKey } from './nav';
 import { cropPhoto, face } from './face';
-import { DAYS, PEOPLE, legs } from './plan';
+import { DAYS, PEOPLE, clockText, legs, timetable, type Lead } from './plan';
 import type { Day, Person, Plan, Stop } from './ride';
 import { RoadError, buildLeg, type Leg } from './roads';
 import { FriendlyError, searchPlaces, type Place } from './services';
 import type { LngLat } from './nav';
 import { SYNC_URL, post } from './sync';
+import { editRoute } from './route-editor';
 
 interface App {
   version(): number;
   near(): LngLat | null;
+  /** The ride from this phone to the first stop, for times on day 1. */
+  lead(): Lead | null;
+  dayColor(i: number): string;
 }
 
 export function setUpAdmin(app: App) {
@@ -27,6 +31,8 @@ export function setUpAdmin(app: App) {
   let base = 0;
   let changed = false;
   let saving = false;
+  /** Set while roads are looked up for the route map. Editing waits, as it does for saving. */
+  let preparing = false;
   let status = '';
   let failed = false;
   /** The open box: a stop, plan or person. */
@@ -34,7 +40,11 @@ export function setUpAdmin(app: App) {
   let finding: { id: string; results: Place[] | null; note: string } | null = null;
 
   /** Roads already worked out, so that a second try does not start over. */
-  const built = new Map<string, Awaited<ReturnType<typeof buildLeg>>>();
+  const built = new Map<string, { leg: Leg; via?: LngLat[] }>();
+  /** What each stop's road points and typed riding time were made for: the places at both ends. */
+  let madeFor = new Map<string, { ends: string; ride?: number }>();
+  /** Set while "Leave now" is ticked, with what to put back when it is unticked. */
+  let leaving: { day: Day; depart: string; dates: Map<Day, string> } | null = null;
 
   const allStops = () => draft!.flatMap((d) => d.stops);
 
@@ -49,6 +59,9 @@ export function setUpAdmin(app: App) {
     draft = structuredClone(DAYS);
     people = structuredClone(PEOPLE);
     newPhotos.clear();
+    const stops = allStops();
+    madeFor = new Map(stops.map((s, i) => [s.id, { ends: endsOf(stops, i), ride: s.ride }]));
+    leaving = null;
     base = app.version();
     changed = false;
     finding = null;
@@ -152,7 +165,7 @@ export function setUpAdmin(app: App) {
     const button = dialog.querySelector<HTMLButtonElement>('footer .primary');
     if (button) {
       button.disabled = saving || !changed;
-      button.textContent = saving ? 'Saving…' : 'Save for everyone';
+      button.textContent = saving && !preparing ? 'Saving…' : 'Save for everyone';
     }
   }
 
@@ -179,21 +192,27 @@ export function setUpAdmin(app: App) {
     field(label, 'number', value === undefined ? '' : String(value), (v) => set(v.trim() === '' ? undefined : Math.min(max, Math.max(0, Math.round(Number(v) || 0)))), { min: 0, max, step: 1, inputmode: 'numeric' }, hint);
 
   function renderEditor() {
+    if (leaving && !saving) stampLeaving();
     let number = 0;
     const wrap = h('fieldset', { style: 'border:0;margin:0;padding:0;min-width:0' }, ...(part === 'people' ? peopleEditor() : [
       ...draft!.map((d, i) => h('section', { class: 'edit-day' },
         h('h1', {}, d.title || `Day ${i + 1}`),
         field('Name', 'text', d.title, (v) => (d.title = v), { maxlength: 40 }),
         h('div', { class: 'pair' },
-          field('Date', 'date', d.date, (v) => (d.date = v)),
-          field('Leaves at', 'time', d.depart, (v) => (d.depart = v.slice(0, 5)))),
+          field('Date', 'date', d.date, (v) => (d.date = v), { disabled: leaving?.dates.has(d) }),
+          field('Leaves at', 'time', d.depart, (v) => (d.depart = v.slice(0, 5)), { disabled: leaving?.day === d })),
+        leaveNow(d, i),
         h('p', { class: 'note' }, i ? 'Leaving the last stop of the day before.' : 'Each rider leaves their own location at this time. Their ride to the first stop is added.'),
+        h('div', { class: 'actions' }, h('button', { type: 'button', class: 'route-button', onclick: () => openRouteEditor(d) }, icons.ride(), 'Change the route on the map')),
         i === 0 && h('p', { class: 'note' }, 'Hold a stop and drag it to change the order.'),
         ...d.stops.flatMap((s) => (++number > 1 ? [plansEditor(s), stopEditor(d, s, number)] : [stopEditor(d, s, number)])),
         h('div', { class: 'actions' },
           h('button', { type: 'button', onclick: () => addStop(d) }, 'Add stop'),
           draft!.length > 1 && h('button', { type: 'button', class: 'danger', onclick: () => {
-            if (confirm(`Remove ${d.title || 'this day'} and its ${d.stops.length} stops?`)) edit(() => draft!.splice(i, 1));
+            if (confirm(`Remove ${d.title || 'this day'} and its ${d.stops.length} stops?`)) edit(() => {
+              if (leaving?.dates.has(d)) stopLeaving();
+              draft!.splice(i, 1);
+            });
           } }, 'Remove day')))),
       draft!.length < 10 && h('div', { class: 'actions' }, h('button', { type: 'button', onclick: addDay }, 'Add day')),
     ])) as HTMLFieldSetElement;
@@ -218,6 +237,113 @@ export function setUpAdmin(app: App) {
           render();
         } }, 'Discard changes'))));
     showStatus();
+  }
+
+  // ---------- Leaving now ----------
+
+  /** The date and time in the Philippines, like 2027-01-15T05:12. */
+  const nowThere = () => new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 16);
+
+  function leaveNow(d: Day, i: number) {
+    const tooEarly = i > 0 && nowThere().slice(0, 10) < draft![i - 1].date && leaving?.day !== d;
+    const ticked = leaving?.day === d;
+    const box = h('input', { type: 'checkbox', disabled: tooEarly }) as HTMLInputElement;
+    box.checked = ticked;
+    box.addEventListener('change', () => edit(() => {
+      stopLeaving();
+      if (box.checked) {
+        leaving = { day: d, depart: d.depart, dates: new Map(draft!.slice(i).map((x) => [x, x.date])) };
+        stampLeaving();
+      }
+    }));
+    const moved = ticked && leaving!.dates.get(d) !== d.date;
+    return h('div', {}, h('label', { class: 'tick' }, box, h('span', {}, 'Leave now')),
+      tooEarly && h('p', { class: 'note' }, `You can use this from the date of ${draft![i - 1].title || 'the day before'}.`),
+      ticked && h('p', { class: 'note' }, `The time is set at the moment you save, and every arrival time follows it.${moved ? ' The date changes to today, and later days move with it.' : ''}`));
+  }
+  /** Puts the day at this moment, and moves the days after it by as many days. */
+  function stampLeaving() {
+    const { day, dates } = leaving!;
+    const now = nowThere();
+    const shift = Date.parse(now.slice(0, 10)) - Date.parse(dates.get(day)!);
+    for (const [d, was] of dates) {
+      const at = Date.parse(was) + shift;
+      if (!Number.isNaN(at)) d.date = new Date(at).toISOString().slice(0, 10);
+    }
+    day.date = now.slice(0, 10);
+    day.depart = now.slice(11);
+  }
+  function stopLeaving() {
+    if (!leaving) return;
+    for (const [d, was] of leaving.dates) d.date = was;
+    leaving.day.depart = leaving.depart;
+    leaving = null;
+  }
+
+  // ---------- Changing the road ----------
+
+  /** The road to a stop of the draft, once it has been found. */
+  function roadTo(s: Stop): Leg | null {
+    const stops = allStops();
+    const before = stops[stops.indexOf(s) - 1];
+    return (before && built.get(legKey(before, s))?.leg) ?? null;
+  }
+
+  async function openRouteEditor(d: Day) {
+    if (saving) return;
+    const stops = allStops();
+    const at = stops.indexOf(d.stops[0]);
+    const shown = stops.slice(Math.max(0, at - 1), at + d.stops.length);
+    const lost = shown.find((s) => !Number.isFinite(s.pos[0]));
+    if (lost) return say(`${lost.name || 'New stop'}: search for its place and pick it from the list first.`, true);
+    if (shown.length < 2) return say('Add another stop first, so that there is a road to change.', true);
+    // Stops that were moved need their new road before it can be changed.
+    saving = preparing = true;
+    render();
+    say('Getting the route ready…');
+    let wrong = '';
+    try {
+      await findRoads(d);
+    } catch (e) {
+      if (!(e instanceof RoadError)) console.error(e);
+      wrong = e instanceof RoadError ? e.message : 'Something went wrong. Try again.';
+    }
+    saving = preparing = false;
+    render();
+    say(wrong || (changed ? 'You have changes that are not saved.' : ''), !!wrong);
+    if (wrong || !dialog.open) return;
+    const i = draft!.indexOf(d);
+    const lead = i ? null : app.lead();
+    editRoute({
+      title: d.title,
+      color: app.dayColor(i),
+      stops: shown,
+      firstNumber: stops.indexOf(shown[0]) + 1,
+      roadTo,
+      totals() {
+        const { km, ride, end } = timetable(d, lead, roadTo);
+        return [['Distance', `${Math.round(km)} km`], ['Riding', formatDuration(ride)], ['Ends about', i || lead ? clockText(end).replace(/ \(.*/, '') : '–']];
+      },
+      async change(s, via, stillWanted) {
+        const before = stops[stops.indexOf(s) - 1];
+        const made = await buildLeg(before, { name: s.name, pos: s.pos, via: via.length ? via : undefined });
+        if (!stillWanted()) return;
+        // Points go onto the road, where the next drag can pick them up.
+        const passed = made.passed.length ? made.passed : undefined;
+        const key = legKey(before, { pos: s.pos, via: passed });
+        built.set(key, { leg: { ...made.leg, key }, via: passed });
+        this.restore(s, passed);
+      },
+      restore(s, via, ride) {
+        if (via?.length) s.via = via;
+        else delete s.via;
+        // A riding time typed for the old road does not fit the new one.
+        if (ride === undefined) delete s.ride;
+        else s.ride = ride;
+        touch();
+      },
+      closed: render,
+    });
   }
 
   function stopEditor(d: Day, s: Stop, number: number) {
@@ -593,6 +719,43 @@ export function setUpAdmin(app: App) {
     showStatus();
   };
 
+  const endsOf = (list: Stop[], i: number) => (i > 0 ? legKey(list[i - 1], { pos: list[i].pos }) : '');
+
+  /** Makes sure every stop, or every stop of one day, has the road that leads to it. */
+  async function findRoads(only?: Day) {
+    const stops = allStops();
+    const next: Record<string, Leg> = {};
+    for (let i = 0; i < stops.length; i++) {
+      const s = stops[i];
+      if (only && (!i || !only.stops.includes(s))) continue;
+      const was = madeFor.get(s.id);
+      const ends = endsOf(stops, i);
+      if (was && was.ends !== ends) {
+        // A different road now: forget what was fixed for the old one.
+        delete s.via;
+        if (s.ride === was.ride) delete s.ride;
+      }
+      madeFor.set(s.id, { ends, ride: s.ride });
+      if (!i) {
+        delete s.plans;
+        delete s.ride;
+        continue;
+      }
+      const road = legKey(stops[i - 1], s);
+      const have = legs[s.id];
+      let made = have?.key === road ? { leg: have, via: s.via } : built.get(road);
+      if (!made) {
+        say(`Finding the road to ${s.name}…`);
+        made = await buildLeg(stops[i - 1], s);
+      }
+      if (made.via) s.via = made.via;
+      next[s.id] = made.leg;
+      built.set(road, made);
+      built.set(made.leg.key, made);
+    }
+    return next;
+  }
+
   async function save() {
     if (saving || !changed) return;
     const wrong = problem();
@@ -600,36 +763,7 @@ export function setUpAdmin(app: App) {
     saving = true;
     render();
     try {
-      const stops = allStops();
-      const old = DAYS.flatMap((d) => d.stops);
-      const ends = (list: Stop[], i: number) => (i > 0 ? legKey(list[i - 1], { pos: list[i].pos }) : '');
-      const before = new Map(old.map((s, i) => [s.id, { ends: ends(old, i), ride: s.ride }]));
-      const next: Record<string, Leg> = {};
-      for (let i = 0; i < stops.length; i++) {
-        const s = stops[i];
-        const was = before.get(s.id);
-        if (was && was.ends !== ends(stops, i)) {
-          // A different road now: forget what was fixed for the old one.
-          delete s.via;
-          if (s.ride === was.ride) delete s.ride;
-        }
-        if (!i) {
-          delete s.plans;
-          delete s.ride;
-          continue;
-        }
-        const have = legs[s.id];
-        if (have?.key === legKey(stops[i - 1], s)) {
-          next[s.id] = have;
-          continue;
-        }
-        const road = legKey(stops[i - 1], s);
-        if (!built.has(road)) say(`Finding the road to ${s.name}…`);
-        const made = built.get(road) ?? await buildLeg(stops[i - 1], s);
-        if (made.via) s.via = made.via;
-        next[s.id] = made.leg;
-        built.set(road, made);
-      }
+      const next = await findRoads();
       let res: Awaited<ReturnType<typeof post>> = { status: 200 };
       for (const p of people) {
         const data = newPhotos.get(p.id);
@@ -640,11 +774,13 @@ export function setUpAdmin(app: App) {
         p.photo = res.id;
         newPhotos.delete(p.id);
       }
+      if (leaving) stampLeaving();
       if (res.status === 200) res = await post('/plan', { password, base, days: draft, legs: next, people });
       saving = false;
       if (res.status === 200) {
         base = res.version ?? base + 1;
         changed = false;
+        leaving = null;
         render();
         say('Saved. Everyone has the new plan.');
       } else if (res.status === 409) {

@@ -8,15 +8,29 @@ import { chromium } from 'playwright-core';
 import { build, preview } from 'vite';
 import { DAYS } from '../src/ride.ts';
 
-const API = 'http://localhost:8799';
-const APP = 'http://localhost:4180';
+// The parts do not depend on each other. Without a name, all run at the same time, each with its own server.
+const PARTS = ['edit', 'route', 'people'];
+const part = process.argv[2];
+if (!part) {
+  const codes = await Promise.all(PARTS.map((p) => new Promise((done) => {
+    const run = spawn(process.execPath, ['tests/admin.mjs', p], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    run.stdout.on('data', (d) => (out += d));
+    run.on('close', (code) => { console.log(`--- ${p}\n${out}`); done(code); });
+  })));
+  process.exit(codes.every((c) => c === 0) ? 0 : 1);
+}
+const number = PARTS.indexOf(part);
+if (number < 0) throw new Error(`Choose one of: ${PARTS.join(', ')}`);
+const API = `http://localhost:${8799 + number}`;
+const APP = `http://localhost:${4180 + number}`;
 const PASSWORD = 'test-password';
 const temp = mkdtempSync(join(tmpdir(), 'ride-'));
 mkdirSync('.shots', { recursive: true });
 process.env.VITE_SYNC_URL = API;
 await build({ logLevel: 'error', build: { outDir: join(temp, 'site'), emptyOutDir: true } });
-const site = await preview({ logLevel: 'error', build: { outDir: join(temp, 'site') }, preview: { port: 4180, strictPort: true } });
-const server = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '-c', 'server/wrangler.jsonc', '--port', '8799',
+const site = await preview({ logLevel: 'error', build: { outDir: join(temp, 'site') }, preview: { port: 4180 + number, strictPort: true } });
+const server = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '-c', 'server/wrangler.jsonc', '--port', String(8799 + number), '--inspector-port', String(9329 + number),
   '--persist-to', join(temp, 'state'), '--var', `APP_ORIGIN:${APP}`, '--var', `ADMIN_PASSWORD:${PASSWORD}`], { stdio: 'pipe', env: { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false' } });
 let log = '';
 server.stdout.on('data', (d) => (log += d));
@@ -82,6 +96,14 @@ try {
   const [admin, rider] = await Promise.all([open(), open()]);
   const [a, r] = [admin.page, rider.page];
 
+  if (part !== 'edit') {
+    await swipe(a, 60, 560, 200);
+    await a.locator('#admin input').fill(PASSWORD);
+    await a.getByRole('button', { name: 'Open', exact: true }).click();
+    await a.waitForSelector('.edit-day');
+  }
+
+  if (part === 'edit') {
   await swipe(a, 200, 600, 0, -150);
   check('scrolling does not open the admin panel', !(await isOpen(a)));
   await swipe(a, 60, 560, 200);
@@ -164,8 +186,18 @@ try {
   await stops.nth(2).locator('.grip').press('ArrowDown');
   check('arrow keys on the handle move it as well', (await names(a)).join() === swapped.join());
   // Between days: the last stop of day 1 to the start of day 2 and back.
-  await stops.nth(8).evaluate((e) => e.scrollIntoView({ block: 'end' }));
-  await dragTo(a, stops.nth(7).locator('.grip'), stops.nth(8), 0);
+  // Day 2 starts further down than one screen, so the stop is held at the bottom edge until the list gets there.
+  await stops.nth(7).evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  const grip = await stops.nth(7).locator('.grip').boundingBox();
+  const list = await a.locator('#admin .body').boundingBox();
+  const cdp = await admin.context.newCDPSession(a);
+  const touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  const [gx, gy, low] = [grip.x + 22, grip.y + 24, list.y + list.height - 20];
+  await touch('touchStart', [{ x: gx, y: gy }]);
+  for (let i = 1; i <= 12; i++) { await touch('touchMove', [{ x: gx, y: gy + ((low - gy) * i) / 12 }]); await a.waitForTimeout(16); }
+  await a.waitForFunction((y) => document.querySelectorAll('#admin [data-stop]')[8].getBoundingClientRect().bottom < y, low - 10);
+  await touch('touchEnd', []);
+  await a.waitForTimeout(200);
   const perDay = () => a.locator('.edit-day').evaluateAll((d) => d.map((x) => x.querySelectorAll('[data-stop]').length).join());
   check('a stop can be dragged to another day', (await perDay()) === '7,4', await perDay());
   // The list scrolls near its edge, so the place in day 2 varies. One press moves the stop one place.
@@ -200,6 +232,89 @@ try {
   plan = await r.locator('#content').innerText();
   check('the itinerary shows the plan and the note', /\+45 min\s+Lunch\s+Bulalo by the road/.test(plan) && plan.includes('no fuel until Atok'));
 
+  }
+
+  if (part === 'route') {
+  await r.locator('#tabs').getByRole('button', { name: 'Itinerary' }).click();
+  await a.locator('#admin input[type=time]').first().fill('04:00');
+  await a.getByRole('button', { name: 'Save for everyone' }).click();
+  await saved(a);
+  await r.waitForFunction(() => document.querySelector('#content').textContent.includes('4:00 AM'));
+  // Drag the road to another way. The map, the distance and the times must follow it.
+  const day1 = a.locator('#admin .edit-day').first();
+  const kept = () => r.evaluate(() => JSON.parse(localStorage.getItem('navigation-app.plan')));
+  const plan1 = await kept();
+  await a.locator('#admin details[open] > summary').evaluateAll((all) => all.forEach((s) => s.click()));
+  await day1.getByRole('button', { name: 'Change the route on the map' }).click();
+  await a.waitForSelector('#route-editor .handle:not(.fixed)');
+  await a.waitForTimeout(4000);
+  await a.screenshot({ path: '.shots/18-route-editor.png' });
+  const facts = () => a.locator('#route-editor .facts').innerText();
+  const factsBefore = await facts();
+  const fixedBefore = await a.locator('.handle.fixed').count();
+  const handle = a.locator('#route-editor .handle[aria-label*="San Nicolas"]:not(.fixed)').first();
+  const hb = await handle.boundingBox();
+  const cdp = await a.context().newCDPSession(a);
+  const finger = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points });
+  const [hx, hy] = [hb.x + hb.width / 2, hb.y + hb.height / 2];
+  await finger('touchStart', [{ x: hx, y: hy }]);
+  for (let i = 1; i <= 10; i++) { await finger('touchMove', [{ x: hx - 3 * i, y: hy }]); await a.waitForTimeout(16); }
+  await a.screenshot({ path: '.shots/19-route-pull.png' });
+  await finger('touchEnd', []);
+  const settled = (text) => a.waitForFunction((t) => new RegExp(t).test(document.querySelector('#route-editor .status').textContent) && !document.querySelector('#route-editor .primary').disabled, text, { timeout: 60000 });
+  await settled('^Road to');
+  const factsAfter = await facts();
+  check('dragging a point changes the road, distance and time', factsAfter !== factsBefore && (await a.locator('.handle.fixed').count()) === fixedBefore + 1, `${factsBefore} -> ${factsAfter}; ${await a.locator('#route-editor .status').innerText()}`.replaceAll('\n', ' '));
+  await a.screenshot({ path: '.shots/20-route-changed.png' });
+  await a.getByRole('button', { name: 'Undo' }).click();
+  check('undo puts the road back', (await facts()) === factsBefore && (await a.locator('.handle.fixed').count()) === fixedBefore);
+  await finger('touchStart', [{ x: hx, y: hy }]);
+  for (let i = 1; i <= 10; i++) { await finger('touchMove', [{ x: hx - 3 * i, y: hy }]); await a.waitForTimeout(16); }
+  await finger('touchEnd', []);
+  await settled('^Road to');
+  await a.locator('#route-editor').getByRole('button', { name: 'Done' }).click();
+  const timesBefore = await r.locator('.plan').first().innerText();
+  await a.getByRole('button', { name: 'Save for everyone' }).click();
+  await saved(a);
+  await r.waitForFunction((v) => JSON.parse(localStorage.getItem('navigation-app.plan')).version > v, plan1.version);
+  await r.waitForTimeout(300);
+  const plan2 = await kept();
+  check('riders get the new road and new times', plan2.days[0].stops[1].via?.length === 1 && plan2.legs['san-nicolas'].shape !== plan1.legs['san-nicolas'].shape && (await r.locator('.plan').first().innerText()) !== timesBefore,
+    `${plan1.legs['san-nicolas'].km} -> ${plan2.legs['san-nicolas'].km} km`);
+  check('other roads stay as they were', Object.keys(plan1.legs).every((k) => k === 'san-nicolas' || plan1.legs[k].shape === plan2.legs[k].shape));
+  // Tapping the point takes it off again.
+  await day1.getByRole('button', { name: 'Change the route on the map' }).click();
+  await a.locator('.handle.fixed[aria-label*="San Nicolas"]').tap();
+  await settled('^Road to');
+  check('tapping a yellow point removes it', (await a.locator('.handle.fixed').count()) === fixedBefore && (await facts()).split('\n')[1] === factsBefore.split('\n')[1]);
+  await a.locator('#route-editor').getByRole('button', { name: 'Done' }).click();
+
+  // Leave now.
+  const times0 = await day1.locator('input[type=time]').inputValue();
+  const date0 = await day1.locator('input[type=date]').inputValue();
+  check('day 2 cannot leave before day 1', await a.locator('#admin .edit-day').nth(1).getByLabel('Leave now').isDisabled());
+  await day1.getByLabel('Leave now').tap();
+  const there = () => new Date(Date.now() + 8 * 3600e3).toISOString();
+  check('leave now fills in this moment', (await day1.locator('input[type=date]').inputValue()) === there().slice(0, 10) && (await day1.locator('input[type=time]').isDisabled()));
+  await day1.evaluate((e) => e.scrollIntoView());
+  await a.screenshot({ path: '.shots/21-leave-now.png' });
+  await day1.getByLabel('Leave now').tap();
+  check('unticking puts the plan back', (await day1.locator('input[type=time]').inputValue()) === times0 && (await day1.locator('input[type=date]').inputValue()) === date0);
+  await day1.getByLabel('Leave now').tap();
+  await a.getByRole('button', { name: 'Save for everyone' }).click();
+  await saved(a);
+  await r.waitForFunction((v) => JSON.parse(localStorage.getItem('navigation-app.plan')).version > v, plan2.version);
+  await r.waitForTimeout(1500);
+  const plan3 = await kept();
+  const late = Date.now() - Date.parse(`${plan3.days[0].date}T${plan3.days[0].depart}:00+08:00`);
+  check('riders get the real time of leaving', late >= 0 && late < 180000 && Date.parse(plan3.days[1].date) - Date.parse(plan3.days[0].date) === 86400000, `${plan3.days[0].date} ${plan3.days[0].depart}, then ${plan3.days[1].date}`);
+  const firstTimes = await r.locator('.plan').first().locator('time').allInnerTexts();
+  check('arrival times follow it', firstTimes.length > 5 && firstTimes.every((t) => /\d/.test(t)) && firstTimes[0] !== '4:00 AM', firstTimes.slice(0, 4).join(', '));
+  await r.screenshot({ path: '.shots/22-left-now.png' });
+
+  }
+
+  if (part === 'people') {
   // Attendees, with a photo: a wide picture, so it has to be cropped.
   await r.locator('#tabs').getByRole('button', { name: 'Attendees' }).click();
   await a.locator('#admin .parts').getByRole('button', { name: 'Attendees' }).click();
@@ -240,19 +355,25 @@ try {
   check('an old copy cannot overwrite a newer plan by accident', (await send('/plan', { password: PASSWORD, base: 0, days: DAYS, legs })).status === 409);
   check('saving needs the password', (await send('/plan', { base: 0, days: DAYS, legs })).status === 401);
 
-  // No signal: the last plan is still there.
+  }
+
   await a.close();
+  if (part === 'edit') {
+  // No signal: the last plan is still there.
   await r.route('**/live', (x) => x.abort());
   await r.reload();
   await r.waitForSelector('.stops li');
   check('the last plan is kept on the phone', (await r.locator('.stops li').nth(2).innerText()).includes('Mangili'));
+  }
   check('no sideways scrolling', await r.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   check('no script errors', ![...a.errors, ...r.errors].length, [...a.errors, ...r.errors].join('; '));
 
+  if (part === 'people') {
   // Guessing. Sent together, so the limit must hold for tries that overlap.
   const tries = await Promise.all(Array.from({ length: 12 }, (_, i) => send('/login', { password: `guess-${i}` }).then((x) => x.status)));
   check('guessing is stopped after 5 tries', tries.filter((s) => s === 401).length <= 5 && tries.includes(429), tries.join(' '));
   check('and stays stopped, even for the right password', (await send('/login', { password: PASSWORD })).status === 429);
+  }
 } catch (e) {
   check('finished', false, e.message.split('\n').slice(0, 6).join(' '));
 } finally {

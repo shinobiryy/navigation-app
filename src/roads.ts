@@ -67,44 +67,67 @@ export function splitPoints(shape: LngLat[], maneuvers: { highway?: boolean; str
   return out;
 }
 
+interface Part { road: Road; seconds: number }
+/** Stretches already found, so that moving one point asks only for the roads on either side of it. */
+const parts = new Map<string, Part>();
+const partKey = (a: LngLat, b: LngLat) => `${a.join()} ${b.join()}`;
+
 /** Roads through the via points, or null when a part is over the service's 200 km limit. */
 async function through(from: { pos: LngLat }, to: Pick<Stop, 'name' | 'pos'>, via: LngLat[]) {
   const points = [from.pos, ...via, to.pos];
   const shape: LngLat[] = [];
+  const found: Part[] = [];
   let [km, slow, seconds] = [0, 0, 0];
   for (let k = 1; k < points.length; k++) {
-    const road = await ask(points[k - 1], points[k], 'motor_scooter', RIDE_COSTING);
-    if (road === 'too far') return null;
-    if (road.highway) throw new RoadError(`${to.name}: the only road found uses an expressway.`);
-    if (metres(road.shape[road.shape.length - 1], points[k]) > 2000) throw new RoadError(`${to.name}: no road gets close to this place. Check its position.`);
-    // Scooter routing is the only kind here that never uses expressways, but it is slow on hills.
-    // Where the motorcycle route is the same road, use its time.
-    const moto = await ask(points[k - 1], points[k], 'motorcycle', {}).catch(() => null);
-    const same = moto && moto !== 'too far' && !moto.highway && Math.abs(moto.km - road.km) < road.km * 0.05;
-    shape.push(...road.shape);
-    km += road.km;
-    slow += road.seconds;
-    seconds += same ? moto.seconds : road.seconds;
+    const part = parts.get(partKey(points[k - 1], points[k])) ?? await findPart(k);
+    if (!part) return null;
+    found.push(part);
+    shape.push(...part.road.shape);
+    km += part.road.km;
+    slow += part.road.seconds;
+    seconds += part.seconds;
   }
+  /** The via points moved onto the road they were matched to. */
+  const passed = found.slice(0, -1).map((p) => p.road.shape[p.road.shape.length - 1]);
+  const onRoad = [from.pos, ...passed, to.pos];
+  found.forEach((p, i) => {
+    parts.set(partKey(points[i], points[i + 1]), p);
+    parts.set(partKey(onRoad[i], onRoad[i + 1]), p);
+  });
   const leg: Leg = {
     key: legKey(from, { pos: to.pos, via }), km: +km.toFixed(1), seconds: Math.round(seconds),
     pace: slow ? +(seconds / slow).toFixed(2) : 1, shape: encodeShape(simplify(shape, 8)),
   };
-  return leg;
+  return { leg, passed };
+
+  async function findPart(k: number): Promise<Part | null> {
+    const road = await ask(points[k - 1], points[k], 'motor_scooter', RIDE_COSTING);
+    if (road === 'too far') return null;
+    if (road.highway) throw new RoadError(`${to.name}: the only road found uses an expressway.`);
+    if (metres(road.shape[road.shape.length - 1], points[k]) > 2000) {
+      throw new RoadError(k < points.length - 1 ? 'No motorcycle road is near that point. Try another place.' : `${to.name}: no road gets close to this place. Check its position.`);
+    }
+    // Scooter routing is the only kind here that never uses expressways, but it is slow on hills.
+    // Where the motorcycle route is the same road, use its time.
+    const moto = await ask(points[k - 1], points[k], 'motorcycle', {}).catch(() => null);
+    const same = moto && moto !== 'too far' && !moto.highway && Math.abs(moto.km - road.km) < road.km * 0.05;
+    return { road, seconds: same ? moto.seconds : road.seconds };
+  }
 }
 
-/** The leg to a stop, and the via points it needs. Never uses expressways. */
-export async function buildLeg(from: { pos: LngLat }, to: Pick<Stop, 'name' | 'pos' | 'via'>): Promise<{ leg: Leg; via?: LngLat[] }> {
+/** The leg to a stop, the via points it needs, and those points moved onto the road. Never uses expressways. */
+export async function buildLeg(from: { pos: LngLat }, to: Pick<Stop, 'name' | 'pos' | 'via'>): Promise<{ leg: Leg; via?: LngLat[]; passed: LngLat[] }> {
   const direct = await through(from, to, to.via ?? []);
-  if (direct) return { leg: direct, via: to.via };
+  if (direct) return { ...direct, via: to.via };
+  if (to.via?.length) throw new RoadError(`Part of the road to ${to.name} would be over 200 km without a point. Move a point nearer the middle.`);
   // Too long for one request. Other kinds of route have a higher limit, so use one only to choose where to split.
   for (const [costing, options] of [['motorcycle', {}], ['auto', { use_highways: 0, use_tolls: 0 }]] as const) {
     try {
       const guide = await ask(from.pos, to.pos, costing, options);
       if (guide === 'too far') continue;
       const via = splitPoints(guide.shape, guide.maneuvers).map(([x, y]): LngLat => [+x.toFixed(6), +y.toFixed(6)]);
-      const leg = via.length ? await through(from, to, via) : null;
-      if (leg) return { leg, via };
+      const made = via.length ? await through(from, to, via) : null;
+      if (made) return { ...made, via };
     } catch (e) {
       if (!(e instanceof RoadError)) throw e;
     }

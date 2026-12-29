@@ -20,6 +20,7 @@ import { h } from './dom';
 import { loadPlan, watchPlan, type Plan } from './sync';
 import { setUpAdmin } from './admin';
 import { face } from './face';
+import { MAP_STYLE } from './route-editor';
 
 setWorkerUrl(workerUrl);
 
@@ -82,7 +83,7 @@ const explain = (e: unknown) => {
 
 const map = new MapView({
   container: 'map',
-  style: 'https://tiles.openfreemap.org/styles/liberty',
+  style: MAP_STYLE,
   bounds: [[119.9, 14.4], [121.9, 17.3]],
   maxBounds: [[PHILIPPINES[0] - 5, PHILIPPINES[1] - 5], [PHILIPPINES[2] + 5, PHILIPPINES[3] + 5]],
   attributionControl: false,
@@ -541,11 +542,11 @@ function renderItinerary() {
         h('li', {}, h('time', {}, time), h('div', {}, h('strong', {}, name), detail && h('small', {}, detail), memo && h('small', { class: 'memo' }, memo), extra && h('small', { class: 'extra' }, extra)));
       const travel = (text: string) => h('li', { class: 'travel' }, h('span', {}), h('div', {}, text));
       const list: HTMLElement[] = [];
-      if (from) list.push(row(clockText(timeOf(d.depart)), from.name, from.detail, 'Leave'));
+      if (from) list.push(row(clockText(timeOf(d.depart), 1), from.name, from.detail, 'Leave'));
       for (const r of rows) {
         if (r.leg) list.push(travel(`Ride ${legText(r.leg.km, r.seconds)}`));
         else {
-          list.push(row(clockText(Math.max(timeOf(d.depart), lead?.leave ?? 0)), 'Your location', '', 'Leave'));
+          list.push(row(clockText(lead?.arrived !== undefined ? lead.leave ?? timeOf(d.depart) : Math.max(timeOf(d.depart), lead?.leave ?? 0), 1), 'Your location', '', 'Leave'));
           list.push(travel(lead ? `Ride ${legText(lead.km, lead.seconds)}` : approachNote || noStart));
         }
         for (const p of r.stop.plans ?? []) {
@@ -871,7 +872,8 @@ function arrive() {
   if (stop) {
     // Reaching the first stop fixes the real arrival time, and the rest of the day counts from it.
     if (stop === STOPS[0] && lead && !done.includes(stop.id) && hasLeft(DAYS[0], Date.now())) {
-      lead = { ...lead, leave: minutesInto(DAYS[0], Date.now()) - lead.seconds / 60 };
+      const arrived = minutesInto(DAYS[0], Date.now());
+      lead = { ...lead, leave: arrived - lead.seconds / 60, arrived };
       storeLead(leadKey(), lead);
     }
     setDone([...done.filter((d) => d !== stop.id), stop.id]);
@@ -894,13 +896,16 @@ function applyPlan(plan: Plan) {
   const stop = stopFor(target);
   const wasNext = !!stop && stop === nextStop();
   const firstKey = leadKey();
+  const firstPos = STOPS[0].pos.join();
   for (const m of stopMarkers) m.remove();
   setPlan(plan.days, plan.legs, plan.people);
   stopMarkers = makeMarkers();
   day = Math.min(day, DAYS.length - 1);
   if (leadKey() !== firstKey) {
-    approach = null;
-    lead = loadLead(leadKey());
+    // On another date the road to the same first stop is still as long, so the times can stay on screen.
+    const samePlace = STOPS[0].pos.join() === firstPos;
+    if (!samePlace) approach = null;
+    lead = loadLead(leadKey()) ?? (samePlace && lead ? { km: lead.km, seconds: lead.seconds } : null);
     loadApproach();
   }
   if (stop) {
@@ -935,7 +940,7 @@ function applyPlan(plan: Plan) {
   say('The ride plan was updated.');
 }
 
-setUpAdmin({ version: () => planVersion, near: () => fix?.pos ?? null });
+setUpAdmin({ version: () => planVersion, near: () => fix?.pos ?? null, lead: () => lead, dayColor });
 showHome();
 fitDay();
 watchLocation();
