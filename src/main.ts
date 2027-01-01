@@ -20,6 +20,7 @@ import { MAP_STYLE } from './route-editor';
 import { addBases, profileOf, setTilt, showBase, type Base, type Profile } from './relief';
 import { openTour, tourSeconds } from './tour';
 import { makeProfile } from './profile';
+import { checkNow, watchUpdates } from './update';
 
 setWorkerUrl(workerUrl);
 
@@ -746,6 +747,7 @@ function renderPeople() {
       : h('p', { class: 'note' }, 'Nobody has been added yet.'),
     h('ul', { class: 'people' }, ...PEOPLE.map((p) => h('li', {}, face(p), h('span', {}, p.name)))),
     h('button', { type: 'button', class: 'wide-link admin-link', onclick: () => admin.open() }, icons.edit(), 'Edit the ride (admin)'),
+    h('button', { type: 'button', class: 'wide-link', onclick: async () => say(await checkNow()) }, 'Check for updates'),
   );
 }
 
@@ -1139,3 +1141,4 @@ showHome();
 fitDay();
 watchLocation();
 watchPlan(applyPlan, (connected) => document.body.classList.toggle('no-sync', !connected));
+watchUpdates(say);

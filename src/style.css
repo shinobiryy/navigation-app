@@ -186,6 +186,15 @@ h1 { font-size: 1.4rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywh
   padding: 12px 20px; background: var(--ink); color: var(--panel); border-radius: 16px; box-shadow: 0 4px 16px #0004;
 }
 
+/* A newer version is ready. Under the short messages, and never during navigation. */
+#update {
+  position: fixed; z-index: 3; left: 16px; bottom: calc(var(--covered) + 124px); display: flex; align-items: center; width: max-content; max-width: calc(100vw - 92px);
+  padding: 2px 6px 2px 20px; background: var(--ink); color: var(--panel); border-radius: 16px; box-shadow: 0 4px 16px #0004;
+}
+#update button { min-width: 44px; min-height: 48px; padding: 0 12px; font-weight: 700; white-space: nowrap; }
+#update button:last-child { font-size: 1.4rem; }
+[data-view='nav'] #update { display: none; }
+
 /* ---------- Admin ---------- */
 
 /* Swiping right from this strip, or anywhere on the panel, opens the admin panel. */
@@ -285,7 +294,7 @@ h1 { font-size: 1.4rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywh
   [data-view='nav'] #panel { top: auto; bottom: 16px; }
   #turn { left: 16px; right: auto; width: 390px; }
   [data-view='nav'] { --covered: 0px !important; }
-  #message { bottom: 32px; }
+  #message, #update { bottom: 32px; } #update { left: 50%; transform: translateX(-50%); }
 }
 @media (max-width: 759px) {
   .folded #panel:not(.pulled) { transform: translateY(calc(100% - var(--bar))); }
@@ -411,7 +420,7 @@ strong { font-weight: 500; }
 .gauge small { font-size: .75rem; color: var(--soft); }
 
 /* ---------- Flight over the ride ---------- */
-.touring :is(#panel, #strip, #tools, #edge, #message) { visibility: hidden; }
+.touring :is(#panel, #strip, #tools, #edge, #message, #update) { visibility: hidden; }
 .touring .maplibregl-ctrl-bottom-right { bottom: auto; top: 12px; right: auto; left: 8px; }
 #tour { position: fixed; z-index: 5; inset: 0; color: #fff; pointer-events: none; }
 #tour :is(button, input) { pointer-events: auto; }
